@@ -1,6 +1,10 @@
 # Swell
 
+**Sail it now: https://playswell.vercel.app**
+
 A simulated sea you can steer an old wooden boat through. The waves, boat, camera, shaders and sound are written in [Blood](https://blood-lang.org/) and run in the browser as WebAssembly. No Three.js, no engine and no downloaded art.
+
+The [`rescue` branch](https://github.com/vidya-hub/swell/tree/rescue) turns it into a storm rescue game.
 
 ## Run it
 
