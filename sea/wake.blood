@@ -1,0 +1,181 @@
+namespace sea
+
+// Water that something has touched. A 128 m patch follows the boat. It obeys the same
+// law as the open sea: each wavelength travels at its own speed. Nothing here draws a
+// wake. Pressing on the water while moving is enough to make one.
+pub const WAKE_LEN: f32 = 128.0
+pub const WAKE_CELL: f32 = 0.5
+const Q_H: u64 = 0       // height, uploaded to the page
+const Q_P: u64 = 1       // velocity potential at the surface
+const Q_AR: u64 = 2
+const Q_AI: u64 = 3
+const Q_BR: u64 = 4
+const Q_BI: u64 = 5
+const Q_OM: u64 = 6
+const Q_LOAD: u64 = 7    // metres of water the hull is holding down right now
+const Q_SEEN: u64 = 8    // height as drawn and as felt
+pub const W_CX: u64 = 9  // centre of the patch
+pub const W_CZ: u64 = 10
+const EDGE: f32 = 40.0   // width of the band that swallows waves, in cells
+
+fn wk(p: u64) -> u64 { shared(WAKE + p) }
+@export("g_wake_out")
+pub fn g_wake_out() -> u32 { wk(Q_SEEN).to_u32() }
+
+pub fn wake_init(mut m: [f32]) {
+    let dk = TAU / WAKE_LEN
+    for i in 0..N { for j in 0..N {
+        let kx = (if i <= 128 { i.to_f32() } else { i.to_f32() - 256.0 }) * dk
+        let kz = (if j <= 128 { j.to_f32() } else { j.to_f32() - 256.0 }) * dk
+        m[wk(Q_OM) + i * N + j] = omega(sqrtf(kx * kx + kz * kz)) / TAU
+    } }
+}
+
+fn cell_of(x: f32) -> u64 {
+    let g = std.f32.floor(x / WAKE_CELL)
+    (g - 256.0 * std.f32.floor(g / 256.0)).to_u64() % N
+}
+
+/// Pushes down on the water with a pressure, in metres of water, for dt seconds.
+pub fn press(mut m: [f32], x: f32, z: f32, head: f32, dt: f32) {
+    // Share it between the four nearest cells so motion stays smooth.
+    let gx = x / WAKE_CELL - 0.5
+    let gz = z / WAKE_CELL - 0.5
+    let fx = gx - std.f32.floor(gx)
+    let fz = gz - std.f32.floor(gz)
+    let i0 = cell_of(x - 0.5 * WAKE_CELL)
+    let j0 = cell_of(z - 0.5 * WAKE_CELL)
+    let i1 = (i0 + 1) % N
+    let j1 = (j0 + 1) % N
+    let a = head * G * dt
+    let p = wk(Q_P)
+    m[p + j0 * N + i0] = m[p + j0 * N + i0] - a * (1.0 - fx) * (1.0 - fz)
+    m[p + j0 * N + i1] = m[p + j0 * N + i1] - a * fx * (1.0 - fz)
+    m[p + j1 * N + i0] = m[p + j1 * N + i0] - a * (1.0 - fx) * fz
+    m[p + j1 * N + i1] = m[p + j1 * N + i1] - a * fx * fz
+}
+
+/// The same, spread over nine cells, for hull blocks that are larger than a cell.
+pub fn press_soft(mut m: [f32], x: f32, z: f32, head: f32, dt: f32) {
+    let gx = x / WAKE_CELL
+    let gz = z / WAKE_CELL
+    let fx = gx - std.f32.floor(gx)
+    let fz = gz - std.f32.floor(gz)
+    let wx: [f32; 3] = [0.5 * (1.0 - fx) * (1.0 - fx), 0.5 + fx * (1.0 - fx), 0.5 * fx * fx]
+    let wz: [f32; 3] = [0.5 * (1.0 - fz) * (1.0 - fz), 0.5 + fz * (1.0 - fz), 0.5 * fz * fz]
+    let i = cell_of(x) + N - 1
+    let j = cell_of(z) + N - 1
+    let a = head * G * dt
+    for v in 0..3u64 { for u in 0..3u64 {
+        let q = wk(Q_P) + ((j + v) % N) * N + (i + u) % N
+        m[q] = m[q] - a * wx[u] * wz[v]
+        let l = q - wk(Q_P) + wk(Q_LOAD)
+        m[l] = m[l] + head * dt * wx[u] * wz[v]
+    } }
+}
+
+/// A thrown stone: a round, short shove.
+@export("g_wake_splash")
+pub fn g_wake_splash(mut m: [f32], x: f32, z: f32, radius: f32, strength: f32) {
+    let r = maxf(radius, 1.0)
+    let n = (r / WAKE_CELL).to_u64() + 1
+    for j in 0..(2 * n + 1) { for i in 0..(2 * n + 1) {
+        let dx = (i.to_f32() - n.to_f32()) * WAKE_CELL
+        let dz = (j.to_f32() - n.to_f32()) * WAKE_CELL
+        let u = 1.0 - (dx * dx + dz * dz) / (r * r)
+        if u > 0.0 { press(mut m, x + dx, z + dz, strength * u * u, 0.05) }
+    } }
+}
+
+@export("g_wake_step")
+pub fn g_wake_step(mut m: [f32], cx: f32, cz: f32, dt: f32) {
+    m[W_CX] = cx
+    m[W_CZ] = cz
+    let ch = wk(Q_H)
+    let cp = wk(Q_P)
+    let ci = cell_of(cx).to_f32()
+    let cj = cell_of(cz).to_f32()
+    // The patch wraps around like a globe. Fade a band opposite the centre so waves
+    // leaving one side never come back on the other.
+    let loss = 1.0 - ease(3.0, dt)
+    for j in 0..N {
+        let dj = absf(j.to_f32() - cj)
+        let ej = 128.0 - (if dj > 128.0 { 256.0 - dj } else { dj })
+        for i in 0..N {
+            let di = absf(i.to_f32() - ci)
+            let ei = 128.0 - (if di > 128.0 { 256.0 - di } else { di })
+            let e = minf(ei, ej)
+            let q = j * N + i
+            if e < EDGE {
+                let t = 1.0 - e / EDGE
+                let f = if e < 2.0 { 0.0f32 } else { 1.0 - t * t * (1.0 - loss) * 2.0 }
+                m[ch + q] = m[ch + q] * f
+                m[cp + q] = m[cp + q] * f
+            }
+            m[wk(Q_AR) + q] = m[ch + q]
+            m[wk(Q_AI) + q] = m[cp + q]
+        }
+    }
+    fft2(mut m, TW, wk(Q_AR), wk(Q_AI), wk(Q_BR), wk(Q_BI), -1.0, 32)
+    let inv = 1.0f32 / 65536.0
+    let calm = std.f32.exp(-0.02 * dt)
+    // Exact motion for each wavelength: height and potential trade places at its own rate.
+    for i in 0..N {
+        let ib = (N - i) % N
+        for j in 0..N {
+            let q = i * N + j
+            let b = ib * N + (N - j) % N
+            if q > b { continue }
+            let fr = m[wk(Q_BR) + q]
+            let fi = m[wk(Q_BI) + q]
+            let gr = m[wk(Q_BR) + b]
+            let gi = m[wk(Q_BI) + b]
+            let hr = 0.5 * (fr + gr)
+            let hi = 0.5 * (fi - gi)
+            let pr = 0.5 * (fi + gi)
+            let pi = 0.5 * (gr - fr)
+            let turns = m[wk(Q_OM) + q]
+            let w = turns * TAU
+            let ph = turns * dt
+            let c = cosf(ph * TAU)
+            let s = sinf(ph * TAU)
+            let up = w / G * s
+            let dn = if w > 0.0 { G / w * s } else { 0.0 }
+            // Ripples near the grid's limit cannot be drawn well, so let them fade.
+            let r = turns / 1.4
+            let k = (if q == 0 { 0.0 } else { inv * calm / (1.0 + r * r * r * r * r * r * dt * 4.0) })
+            let nhr = (hr * c + pr * up) * k
+            let nhi = (hi * c + pi * up) * k
+            let npr = (pr * c - hr * dn) * k
+            let npi = (pi * c - hi * dn) * k
+            m[wk(Q_AR) + q] = nhr - npi
+            m[wk(Q_AI) + q] = nhi + npr
+            m[wk(Q_AR) + b] = nhr + npi
+            m[wk(Q_AI) + b] = npr - nhi
+        }
+    }
+    fft2(mut m, TW, wk(Q_AR), wk(Q_AI), ch, cp, 1.0, 32)
+    // The hull itself fills the hollow its weight makes. Pressure alone would leave a moat
+    // round the boat, so give that part back. What remains is the waves it sends out.
+    for q in 0..NN {
+        m[wk(Q_SEEN) + q] = m[ch + q] + minf(m[wk(Q_LOAD) + q] / dt, 0.34)
+        m[wk(Q_LOAD) + q] = 0.0
+    }
+}
+
+pub fn wake_height(m: [f32], x: f32, z: f32) -> f32 {
+    let e = maxf(absf(x - m[W_CX]), absf(z - m[W_CZ]))
+    if e > 57.9 { return 0.0 }
+    let gx = x / WAKE_CELL - 0.5
+    let gz = z / WAKE_CELL - 0.5
+    let fx = gx - std.f32.floor(gx)
+    let fz = gz - std.f32.floor(gz)
+    let i = cell_of(x - 0.5 * WAKE_CELL)
+    let j = cell_of(z - 0.5 * WAKE_CELL) * N
+    let i1 = (i + 1) % N
+    let j1 = (j + N) % NN
+    let o = wk(Q_SEEN)
+    let a = m[o + j + i] * (1.0 - fx) + m[o + j + i1] * fx
+    let b = m[o + j1 + i] * (1.0 - fx) + m[o + j1 + i1] * fx
+    (a * (1.0 - fz) + b * fz) * (1.0 - smooth(38.0, 58.0, e))
+}

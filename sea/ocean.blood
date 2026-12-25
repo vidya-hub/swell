@@ -1,0 +1,346 @@
+namespace sea
+
+// The open sea. A wind-sea spectrum measured by oceanographers (JONSWAP) sets how much
+// energy each wave carries. Every wave then moves at its own true speed.
+//
+// Three square tiles cover different sizes of wave, so nothing is counted twice.
+pub const G: f32 = 9.81
+/// Surface tension over density, which makes the smallest ripples speed up again.
+pub const CAP: f32 = 0.000073
+
+pub const TILES: u64 = 3
+pub fn tile_len(c: u64) -> f32 { if c == 0 { 1024.0 } else if c == 1 { 143.0 } else { 19.3 } }
+fn band_lo(c: u64) -> f32 { if c == 0 { 0.0 } else if c == 1 { 0.22 } else { 1.65 } }
+fn band_hi(c: u64) -> f32 { if c == 0 { 0.22 } else if c == 1 { 1.65 } else { 40.0 } }
+
+// Memory, in floats. Planes hold 65,536 values.
+pub const W_WIND: u64 = 0       // m/s
+pub const W_DIR: u64 = 1        // direction the wind blows toward, radians
+pub const W_FETCH: u64 = 2      // metres of open water upwind
+pub const W_SWELL: u64 = 3      // height of old swell, m
+pub const W_SWDIR: u64 = 4
+pub const W_SWPER: u64 = 5      // swell period, s
+pub const W_CHOP: u64 = 6
+pub const W_FILL: u64 = 7       // rows of the spectrum refreshed so far
+pub const W_DT: u64 = 8
+/// How much of each tile is showing, so the boat rides what you see.
+pub const W_SHOW: u64 = 16
+pub const TW: u64 = 64
+pub const PLANES: u64 = 1024
+/// Per tile: h0 re/im, mirrored h0 re/im, turns per second, phase, 1/k, then 8 output and 3 previous planes.
+pub const TILE_PLANES: u64 = 18
+const P_HR: u64 = 0
+const P_HI: u64 = 1
+const P_MR: u64 = 2
+const P_MI: u64 = 3
+const P_OM: u64 = 4
+const P_PH: u64 = 5
+const P_IK: u64 = 6
+pub const P_OUT: u64 = 7        // h, Dx, Dz, hx, hz, Dxz, Dxx, Dzz
+pub const P_OLD: u64 = 15       // h, Dx, Dz one step ago
+pub const SCRATCH: u64 = 54     // two planes
+pub const WAKE: u64 = 56        // the interactive patch
+const SPECTRUM: u64 = 66         // two planes
+pub const TOTAL_PLANES: u64 = 68
+
+pub fn plane(c: u64, p: u64) -> u64 { PLANES + (c * TILE_PLANES + p) * NN }
+pub fn shared(p: u64) -> u64 { PLANES + p * NN }
+
+@export("g_sea_size")
+pub fn g_sea_size() -> u32 { (PLANES + TOTAL_PLANES * NN).to_u32() }
+/// Offset of a tile's eight output planes, which the page uploads as they are.
+@export("g_sea_out")
+pub fn g_sea_out(tile: u32) -> u32 { plane(tile.to_u64(), P_OUT).to_u32() }
+@export("g_sea_tile")
+pub fn g_sea_tile(tile: u32) -> f32 { tile_len(tile.to_u64()) }
+
+pub fn omega(k: f32) -> f32 { sqrtf(G * k + CAP * k * k * k) }
+
+@overflow(wrap)
+fn mix32(x: u32) -> u32 {
+    let h = x * 747796405u32 + 2891336453u32
+    let w = ((h >> ((h >> 28u32) + 4u32)) ^ h) * 277803737u32
+    (w >> 22u32) ^ w
+}
+pub fn unit(h: u32) -> f32 { (mix32(h) >> 8u32).to_f32() / 16777216.0 }
+
+pub fn peak_omega(wind: f32, fetch: f32) -> f32 { 22.0 * std.f32.cbrt(G * G / (wind * fetch)) }
+
+/// Energy per unit of angular frequency for a wind sea.
+pub fn jonswap(w: f32, wind: f32, fetch: f32) -> f32 {
+    let wp = peak_omega(wind, fetch)
+    let alpha = 0.076 * std.f32.pow(wind * wind / (fetch * G), 0.22)
+    let sig = if w <= wp { 0.07f32 } else { 0.09f32 }
+    let d = (w - wp) / (sig * wp)
+    let r = std.f32.exp(-0.5 * d * d)
+    let q = wp / w
+    alpha * G * G / (w * w * w * w * w) * std.f32.exp(-1.25 * q * q * q * q) * std.f32.pow(3.3, r)
+}
+
+/// How strongly waves line up with the wind: cos^2s of half the angle, normalised.
+fn spread(theta: f32, s: f32) -> f32 {
+    let q = if s < 5.0 { (((-0.000564 * s + 0.00776) * s - 0.044) * s + 0.192) * s + 0.163 }
+        else { 0.2821 * sqrtf(s) * (1.0 + 0.125 / s) }
+    q * std.f32.pow(maxf(absf(cosf(theta * 0.5)), 0.0001), 2.0 * s)
+}
+
+/// Energy density of the wave with this wave vector.
+fn energy(m: [f32], kx: f32, kz: f32) -> f32 {
+    let k = sqrtf(kx * kx + kz * kz)
+    let w = omega(k)
+    let slope = (G + 3.0 * CAP * k * k) / (2.0 * w)     // d omega / d k
+    let wind = maxf(m[W_WIND], 0.5)
+    let wp = peak_omega(wind, m[W_FETCH])
+    let th = std.f32.atan2(kz, kx)
+    let r = w / wp
+    let s = if r < 1.0 { 6.97 * std.f32.pow(r, 4.06) } else { 9.77 * std.f32.pow(r, -2.33 - 1.45 * (wind * wp / G - 1.17)) }
+    let e = if r < 0.35 { 0.0f32 } else {
+        jonswap(w, wind, m[W_FETCH]) * spread(wrap_angle(th - m[W_DIR]), clampf(s, 0.6, 30.0))
+    }
+    // Swell that left a distant storm: one narrow band, nearly one direction.
+    let hs = m[W_SWELL]
+    if hs > 0.0 {
+        let w0 = TAU / m[W_SWPER]
+        let d = (w - w0) / (0.09 * w0)
+        if absf(d) < 5.0 {
+            e += hs * hs / 16.0 * std.f32.exp(-0.5 * d * d) / (0.09 * w0 * 2.5066283) * spread(wrap_angle(th - m[W_SWDIR]), 45.0)
+        }
+    }
+    e * slope / k
+}
+
+/// Refreshes some rows of the spectrum. Each wave keeps its own random phase, so
+/// changing the wind changes the sea smoothly.
+fn fill_rows(mut m: [f32], c: u64, from: u64, to: u64) {
+    let dk = TAU / tile_len(c)
+    for i in from..to {
+        let kx = (if i < 128 { i.to_f32() } else { i.to_f32() - 256.0 }) * dk
+        for j in 0..N {
+            let kz = (if j < 128 { j.to_f32() } else { j.to_f32() - 256.0 }) * dk
+            let k = sqrtf(kx * kx + kz * kz)
+            let q = i * N + j
+            let back = ((N - i) % N) * N + (N - j) % N
+            let re = 0.0f32
+            let im = 0.0f32
+            if k >= band_lo(c) && k < band_hi(c) && k > 0.0 && i != 128 && j != 128 {
+                let seed = (q + c * NN).to_u32()
+                let mag = sqrtf(-2.0 * std.f32.ln(maxf(unit(seed), 0.0000001)))
+                let ang = TAU * unit(seed + 1000003u32)
+                let a = 0.5 * sqrtf(energy(m, kx, kz) * dk * dk)
+                re = mag * cosf(ang) * a
+                im = mag * sinf(ang) * a
+            }
+            m[plane(c, P_HR) + q] = re
+            m[plane(c, P_HI) + q] = im
+            m[plane(c, P_MR) + back] = re
+            m[plane(c, P_MI) + back] = -im
+        }
+    }
+}
+
+const FILL_ALL: u64 = 768
+
+@export("g_sea_init")
+pub fn g_sea_init(mut m: [f32]) {
+    for i in 0..m.len() { m[i] = 0.0 }
+    m[W_WIND] = 11.0
+    m[W_DIR] = 0.6
+    m[W_FETCH] = 160000.0
+    m[W_SWELL] = 1.2
+    m[W_SWDIR] = 1.3
+    m[W_SWPER] = 11.0
+    // Slightly over the exact 1.0. First-order waves miss the extra sharpness real crests have.
+    m[W_CHOP] = 1.2
+    m[W_DT] = 0.016
+    for c in 0..TILES { m[W_SHOW + c] = 1.0 }
+    twiddles(mut m, TW)
+    for c in 0..TILES {
+        let dk = TAU / tile_len(c)
+        for i in 0..N { for j in 0..N {
+            let kx = (if i < 128 { i.to_f32() } else { i.to_f32() - 256.0 }) * dk
+            let kz = (if j < 128 { j.to_f32() } else { j.to_f32() - 256.0 }) * dk
+            let k = sqrtf(kx * kx + kz * kz)
+            let q = i * N + j
+            m[plane(c, P_OM) + q] = omega(k) / TAU
+            m[plane(c, P_IK) + q] = if k > 0.0 { 1.0 / k } else { 0.0 }
+        } }
+        fill_rows(mut m, c, 0, N)
+    }
+    m[W_FILL] = 768.0
+    wake_init(mut m)
+}
+
+/// Sets the weather. The spectrum follows over the next few frames.
+@export("g_sea_weather")
+pub fn g_sea_weather(mut m: [f32], wind: f32, dir: f32, fetch: f32, swell: f32, swell_dir: f32, period: f32) {
+    m[W_WIND] = wind
+    m[W_DIR] = dir
+    m[W_FETCH] = fetch
+    m[W_SWELL] = swell
+    m[W_SWDIR] = swell_dir
+    m[W_SWPER] = period
+    if m[W_FILL] >= 768.0 { m[W_FILL] = 0.0 }
+}
+
+@export("g_sea_show")
+pub fn g_sea_show(mut m: [f32], tile: u32, amount: f32) { m[W_SHOW + tile.to_u64()] = amount }
+
+/// Advances every wave by dt and rebuilds the surface of one tile.
+fn evolve(mut m: [f32], c: u64, dt: f32) {
+    let dk = TAU / tile_len(c)
+    let a = shared(SCRATCH)
+    let out = plane(c, P_OUT)
+    // Remember the last surface: water speed is how far each particle moved.
+    for i in 0..(3 * NN / 4) {
+        let v = std.simd.f32x4.load_slice(m, out + i * 4)
+        std.simd.f32x4.store_slice(v, mut m, plane(c, P_OLD) + i * 4)
+    }
+    let vdt = std.simd.f32x4.splat(dt)
+    let one = std.simd.f32x4.splat(1.0)
+    for i in 0..(NN / 4) {
+        let ph = std.simd.f32x4.load_slice(m, plane(c, P_PH) + i * 4) + std.simd.f32x4.load_slice(m, plane(c, P_OM) + i * 4) * vdt
+        std.simd.f32x4.store_slice(ph - std.simd.i32x4.to_f32(ph.to_i32()), mut m, plane(c, P_PH) + i * 4)
+    }
+    // Waves outside this tile's band are zero, so skip them.
+    let reach = std.f32.ceil(band_hi(c) / dk).to_u64() + 1
+    let half = std.num.min(reach / 4 + 1, 32u64)
+    let zero = std.simd.f32x4.splat(0.0)
+    let h = shared(SPECTRUM)
+    for i in 0..N {
+        if i > reach && i < N - reach { continue }
+        for jj in 0..(2 * half) {
+            let q = i * N + (if jj < half { jj } else { 64 - 2 * half + jj }) * 4
+            let t = sincos4(std.simd.f32x4.load_slice(m, plane(c, P_PH) + q))
+            let hr = std.simd.f32x4.load_slice(m, plane(c, P_HR) + q)
+            let hi = std.simd.f32x4.load_slice(m, plane(c, P_HI) + q)
+            let mr = std.simd.f32x4.load_slice(m, plane(c, P_MR) + q)
+            let mi = std.simd.f32x4.load_slice(m, plane(c, P_MI) + q)
+            // h0(k) e^-iwt + conj(h0(-k)) e^iwt : waves that travel along +k
+            std.simd.f32x4.store_slice((hr + mr) * t.c + (hi - mi) * t.s, mut m, h + q)
+            std.simd.f32x4.store_slice((hi + mi) * t.c + (mr - hr) * t.s, mut m, h + NN + q)
+        }
+    }
+    for f in 0..4u64 {
+        for i in 0..(NN / 2) { std.simd.f32x4.store_slice(zero, mut m, a + i * 4) }
+        for i in 0..N {
+            if i > reach && i < N - reach { continue }
+            let kx = std.simd.f32x4.splat((if i < 128 { i.to_f32() } else { i.to_f32() - 256.0 }) * dk)
+            for jj in 0..(2 * half) {
+                let j = if jj < half { jj } else { 64 - 2 * half + jj }
+                let q = i * N + j * 4
+                let jf = (if j < 32 { (j * 4).to_f32() } else { (j * 4).to_f32() - 256.0 }) * dk
+                let kz = std.simd.f32x4.from_array([jf, jf + dk, jf + 2.0 * dk, jf + 3.0 * dk])
+                let re = std.simd.f32x4.load_slice(m, h + q)
+                let im = std.simd.f32x4.load_slice(m, h + NN + q)
+                let ik = std.simd.f32x4.load_slice(m, plane(c, P_IK) + q)
+                // Each transform carries two real fields, one in each part.
+                let u = zero
+                let v = zero
+                if f == 0 { u = one - kx * ik }                             // h, Dx
+                else if f == 1 { u = zero - kx; v = kz * ik }               // Dz, hx
+                else if f == 2 { v = kz - kx * kz * ik }                    // hz, Dxz
+                else { u = zero - kx * kx * ik; v = zero - kz * kz * ik }   // Dxx, Dzz
+                std.simd.f32x4.store_slice(re * u - im * v, mut m, a + q)
+                std.simd.f32x4.store_slice(re * v + im * u, mut m, a + NN + q)
+            }
+        }
+        fft2(mut m, TW, a, a + NN, out + 2 * f * NN, out + (2 * f + 1) * NN, 1.0, half)
+    }
+}
+
+@export("g_sea_step")
+pub fn g_sea_step(mut m: [f32], dt: f32) {
+    if m[W_FILL] < 768.0 {
+        let at = m[W_FILL].to_u64()
+        fill_rows(mut m, at / N, at % N, at % N + 32)
+        m[W_FILL] = (at + 32).to_f32()
+    }
+    m[W_DT] = maxf(dt, 0.0001)
+    for c in 0..TILES { evolve(mut m, c, dt) }
+}
+
+/// One tile, one point of undisturbed water: where it is now, and how fast it moves.
+@derive(Copy)
+pub struct Bob { p: V3, v: V3 }
+
+fn tap(m: [f32], at: u64, fx: f32, fz: f32, i0: u64, j0: u64, i1: u64, j1: u64) -> f32 {
+    let a = mixf(m[at + j0 * N + i0], m[at + j0 * N + i1], fx)
+    let b = mixf(m[at + j1 * N + i0], m[at + j1 * N + i1], fx)
+    mixf(a, b, fz)
+}
+/// Displacement (and optionally velocity) of the water that rests at x, z.
+pub fn drift(m: [f32], x: f32, z: f32, moving: bool) -> Bob {
+    let p = v3(0.0, 0.0, 0.0)
+    let o = v3(0.0, 0.0, 0.0)
+    for c in 0..2u64 {
+        let l = tile_len(c)
+        let u = x / l
+        let w = z / l
+        let gx = (u - std.f32.floor(u)) * 256.0
+        let gz = (w - std.f32.floor(w)) * 256.0
+        let ix = gx.to_u64()
+        let iz = gz.to_u64()
+        let fx = gx - ix.to_f32()
+        let fz = gz - iz.to_f32()
+        let i0 = ix % N
+        let j0 = iz % N
+        let i1 = (ix + 1) % N
+        let j1 = (iz + 1) % N
+        let at = plane(c, P_OUT)
+        p = p.mad(v3(tap(m, at + NN, fx, fz, i0, j0, i1, j1), tap(m, at, fx, fz, i0, j0, i1, j1), tap(m, at + 2 * NN, fx, fz, i0, j0, i1, j1)), m[W_SHOW + c])
+        if moving {
+            let ol = plane(c, P_OLD)
+            o = o.mad(v3(tap(m, ol + NN, fx, fz, i0, j0, i1, j1), tap(m, ol, fx, fz, i0, j0, i1, j1), tap(m, ol + 2 * NN, fx, fz, i0, j0, i1, j1)), m[W_SHOW + c])
+        }
+    }
+    let v = if moving { p.sub(o).mul(1.0 / m[W_DT]) } else { o }
+    Bob { p: p, v: v }
+}
+/// How squeezed the surface is: 1 at rest, below 0 where a crest folds over itself.
+pub fn fold(m: [f32], x: f32, z: f32) -> f32 {
+    let xx = 0.0f32
+    let zz = 0.0f32
+    let xz = 0.0f32
+    for c in 0..2u64 {
+        let l = tile_len(c)
+        let i = ((x / l - std.f32.floor(x / l)) * 256.0).to_u64() % N
+        let j = ((z / l - std.f32.floor(z / l)) * 256.0).to_u64() % N
+        let q = plane(c, P_OUT) + j * N + i
+        xz += m[q + 5 * NN]
+        xx += m[q + 6 * NN]
+        zz += m[q + 7 * NN]
+    }
+    let k = m[W_CHOP]
+    (1.0 + k * xx) * (1.0 + k * zz) - k * k * xz * xz
+}
+/// The surface above world position x, z. Crests pull water sideways, so first find
+/// which piece of water has moved there.
+/// What you see is what floats things: the open sea plus the waves the boat has made.
+pub fn surface(m: [f32], x: f32, z: f32) -> Bob {
+    let ax = x
+    let az = z
+    let chop = m[W_CHOP]
+    for i in 0..4u64 {
+        let d = drift(m, ax, az, false)
+        ax = x - d.p.x * chop
+        az = z - d.p.z * chop
+    }
+    let r = drift(m, ax, az, true)
+    Bob { p: v3(ax, r.p.y + wake_height(m, x, z), az), v: v3(r.v.x * chop, r.v.y, r.v.z * chop) }
+}
+/// For tests and the camera: writes height, then water velocity.
+@export("g_sea_at")
+pub fn g_sea_at(m: [f32], x: f32, z: f32, mut out: [f32]) {
+    let b = surface(m, x, z)
+    out[0] = b.p.y
+    out[1] = b.v.x
+    out[2] = b.v.y
+    out[3] = b.v.z
+}
+/// For tests: transforms scratch A into B.
+@export("g_fft")
+pub fn g_fft(mut m: [f32], a: u32, b: u32, sg: f32) {
+    let x = a.to_u64()
+    let y = b.to_u64()
+    fft2(mut m, TW, x, x + NN, y, y + NN, sg, 32)
+}

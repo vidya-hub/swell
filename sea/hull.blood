@@ -1,0 +1,522 @@
+namespace sea
+
+// An old wooden motor-sailer: planks on frames, a varnished deckhouse, one mast.
+// A vertex is position, normal, material number, then metres along and across the grain.
+pub const VF: u64 = 9
+pub struct Mesh { v: Vec<f32>, i: Vec<u32> }
+const M_HULL: f32 = 1.0
+const M_VARNISH: f32 = 2.0
+const M_GLASS: f32 = 3.0
+const M_RUBBER: f32 = 4.0
+const M_WHITE: f32 = 5.0
+const M_DECK: f32 = 6.0
+const M_LAMP: f32 = 7.0
+const M_SPAR: f32 = 8.0
+const M_ROPE: f32 = 9.0
+const M_BRASS: f32 = 10.0
+const M_IRON: f32 = 11.0
+const M_CANVAS: f32 = 12.0
+const M_RING: f32 = 13.0
+const M_BLUE: f32 = 14.0
+
+fn Mesh.count(m: Mesh) -> u32 { (m.v.len() / VF).to_u32() }
+fn Mesh.vert(mut m: Mesh, p: V3, n: V3, mat: f32, u: f32, w: f32) {
+    m.v.push(p.x)
+    m.v.push(p.y)
+    m.v.push(p.z)
+    m.v.push(n.x)
+    m.v.push(n.y)
+    m.v.push(n.z)
+    m.v.push(mat)
+    m.v.push(u)
+    m.v.push(w)
+}
+fn Mesh.tri(mut m: Mesh, a: u32, b: u32, c: u32) {
+    m.i.push(a)
+    m.i.push(b)
+    m.i.push(c)
+}
+/// A flat four-sided panel, facing n. The grain runs from a to b.
+fn Mesh.quad(mut m: Mesh, a: V3, b: V3, c: V3, d: V3, n: V3, mat: f32) {
+    let o = m.count()
+    let l = b.sub(a).len()
+    let w = d.sub(a).len()
+    m.vert(a, n, mat, a.z + a.x, 0.0)
+    m.vert(b, n, mat, a.z + a.x + l, 0.0)
+    m.vert(c, n, mat, a.z + a.x + l, w)
+    m.vert(d, n, mat, a.z + a.x, w)
+    m.tri(o, o + 1, o + 2)
+    m.tri(o, o + 2, o + 3)
+}
+/// A squared timber. Half sizes h; the grain runs along g: 0 x, 1 y, 2 z.
+fn Mesh.block(mut m: Mesh, c: V3, h: V3, g: u32, mat: f32) {
+    let x = v3(h.x, 0.0, 0.0)
+    let y = v3(0.0, h.y, 0.0)
+    let z = v3(0.0, 0.0, h.z)
+    for q in 0..2u32 {
+        let s = if q == 0 { 1.0f32 } else { -1.0f32 }
+        m.side(c.mad(x, s), if g == 1 { y } else { z }, if g == 1 { z } else { y }, v3(s, 0.0, 0.0), mat)
+        m.side(c.mad(y, s), if g == 0 { x } else { z }, if g == 0 { z } else { x }, v3(0.0, s, 0.0), mat)
+        m.side(c.mad(z, s), if g == 1 { y } else { x }, if g == 1 { x } else { y }, v3(0.0, 0.0, s), mat)
+    }
+}
+fn Mesh.side(mut m: Mesh, c: V3, a: V3, b: V3, n: V3, mat: f32) {
+    m.quad(c.sub(a).sub(b), c.add(a).sub(b), c.add(a).add(b), c.sub(a).add(b), n, mat)
+}
+/// A round bar between two points, which may taper.
+fn Mesh.cone(mut m: Mesh, a: V3, b: V3, ra: f32, rb: f32, sides: u32, at: f32, mat: f32) {
+    let l = b.sub(a).len()
+    let d = b.sub(a).norm()
+    let u = d.cross(if absf(d.y) > 0.9 { v3(1.0, 0.0, 0.0) } else { v3(0.0, 1.0, 0.0) }).norm()
+    let w = d.cross(u)
+    let o = m.count()
+    for k in 0..(sides + 1) {
+        let t = TAU * k.to_f32() / sides.to_f32()
+        let n = u.mul(cosf(t)).add(w.mul(sinf(t)))
+        m.vert(a.mad(n, ra), n, mat, at, t * ra)
+        m.vert(b.mad(n, rb), n, mat, at + l, t * ra)
+    }
+    for k in 0..sides {
+        let q = o + k * 2
+        m.tri(q, q + 1, q + 3)
+        m.tri(q, q + 3, q + 2)
+    }
+}
+fn Mesh.tube(mut m: Mesh, a: V3, b: V3, r: f32, mat: f32) { m.cone(a, b, r, r, 10, a.x + a.y + a.z, mat) }
+fn Mesh.rail(mut m: Mesh, a: V3, b: V3, r: f32, mat: f32) {
+    m.tube(a, b, r, mat)
+    m.ball(b, v3(r, r, r), mat, 5)
+}
+/// A rope hanging between two points.
+fn Mesh.line(mut m: Mesh, a: V3, b: V3, sag: f32, r: f32) {
+    let n = if sag > 0.0 { 9u32 } else { 1u32 }
+    let last = a
+    let at = 0.0f32
+    for k in 0..n {
+        let t = (k.to_f32() + 1.0) / n.to_f32()
+        let p = a.add(b.sub(a).mul(t)).add(v3(0.0, -4.0 * sag * t * (1.0 - t), 0.0))
+        m.cone(last, p, r, r, 7, at, M_ROPE)
+        at += p.sub(last).len()
+        last = p
+    }
+}
+/// A ring: tyres, lifebuoys, coils and the rims of portholes. Axis d.
+fn Mesh.ring(mut m: Mesh, c: V3, d: V3, big: f32, r: f32, flat: f32, mat: f32) {
+    let u = d.cross(if absf(d.y) > 0.9 { v3(1.0, 0.0, 0.0) } else { v3(0.0, 1.0, 0.0) }).norm()
+    let w = d.cross(u)
+    let o = m.count()
+    let na = 32u32
+    let nb = 10u32
+    for i in 0..(na + 1) { for j in 0..(nb + 1) {
+        let a = TAU * i.to_f32() / na.to_f32()
+        let b = TAU * j.to_f32() / nb.to_f32()
+        let e = u.mul(cosf(a)).add(w.mul(sinf(a)))
+        let p = c.mad(e, big + r * cosf(b)).mad(d, r * flat * sinf(b))
+        m.vert(p, e.mul(cosf(b)).add(d.mul(sinf(b) / flat)).norm(), mat, a * big, b * r)
+    } }
+    for i in 0..na { for j in 0..nb {
+        let q = o + i * (nb + 1) + j
+        m.tri(q, q + 1, q + nb + 2)
+        m.tri(q, q + nb + 2, q + nb + 1)
+    } }
+}
+/// A flat round plate, facing d.
+fn Mesh.disc(mut m: Mesh, c: V3, d: V3, r: f32, mat: f32) {
+    let u = d.cross(if absf(d.y) > 0.9 { v3(1.0, 0.0, 0.0) } else { v3(0.0, 1.0, 0.0) }).norm()
+    let w = d.cross(u)
+    let o = m.count()
+    m.vert(c, d, mat, 0.0, 0.0)
+    for k in 0..21u32 {
+        let a = TAU * k.to_f32() / 20.0
+        m.vert(c.mad(u, r * cosf(a)).mad(w, r * sinf(a)), d, mat, r * cosf(a), r * sinf(a))
+    }
+    for k in 0..20u32 { m.tri(o, o + k + 1, o + k + 2) }
+}
+/// A rope coiled flat on the deck.
+fn Mesh.coil(mut m: Mesh, c: V3, r: f32) {
+    for k in 0..5u32 {
+        let f = k.to_f32()
+        m.ring(c.add(v3(0.012 * sinf(f * 2.4), 0.028 + 0.040 * f, 0.012 * cosf(f * 1.7))), v3(0.0, 1.0, 0.0), r - 0.012 * absf(f - 1.5), 0.026, 1.0, M_ROPE)
+        if k < 2 { m.ring(c.add(v3(0.0, 0.028 + 0.040 * f, 0.0)), v3(0.0, 1.0, 0.0), r - 0.07, 0.026, 1.0, M_ROPE) }
+    }
+}
+fn Mesh.barrel(mut m: Mesh, c: V3, r: f32, h: f32) {
+    for k in 0..8u32 {
+        let a = k.to_f32() / 8.0
+        let b = a + 0.125
+        let ra = r * (0.82 + 0.72 * a * (1.0 - a))
+        let rb = r * (0.82 + 0.72 * b * (1.0 - b))
+        m.cone(c.add(v3(0.0, h * a, 0.0)), c.add(v3(0.0, h * b, 0.0)), ra, rb, 22, h * a, M_SPAR)
+        if k == 1 || k == 3 || k == 4 || k == 6 { m.cone(c.add(v3(0.0, h * (a + 0.03), 0.0)), c.add(v3(0.0, h * (a + 0.09), 0.0)), mixf(ra, rb, 0.3) + 0.008, mixf(ra, rb, 0.7) + 0.008, 22, 0.0, M_IRON) }
+    }
+    m.disc(c.add(v3(0.0, h - 0.03, 0.0)), v3(0.0, 1.0, 0.0), r * 0.82, M_SPAR)
+}
+fn Mesh.ball(mut m: Mesh, c: V3, s: V3, mat: f32, n: u32) {
+    let o = m.count()
+    for j in 0..(n + 1) { for i in 0..(2 * n + 1) {
+        let a = PI * j.to_f32() / n.to_f32()
+        let b = PI * i.to_f32() / n.to_f32()
+        let d = v3(sinf(a) * cosf(b), cosf(a), sinf(a) * sinf(b))
+        m.vert(v3(c.x + d.x * s.x, c.y + d.y * s.y, c.z + d.z * s.z), v3(d.x / s.x, d.y / s.y, d.z / s.z).norm(), mat, b * maxf(s.x, s.z), a * s.y)
+    } }
+    let w = 2 * n + 1
+    for j in 0..n { for i in 0..(2 * n) {
+        let q = o + j * w + i
+        m.tri(q, q + 1, q + w)
+        m.tri(q + 1, q + w + 1, q + w)
+    } }
+}
+fn skin(t: f32, u: f32, side: f32) -> V3 {
+    let k = hull_keel(t)
+    let s = hull_top(t)
+    v3(side * hull_at(t, u), mixf(k, s, u), (t - 0.5) * 12.0)
+}
+/// Same, at a height above the deck.
+fn above(t: f32, h: f32, side: f32, inset: f32) -> V3 {
+    let k = hull_keel(t)
+    let s = hull_top(t)
+    let p = skin(t, clampf((s - BULWARK + h - k) / (s - k), 0.0, 1.0), side)
+    v3(side * maxf(absf(p.x) - inset, 0.0), s - BULWARK + h, p.z)
+}
+fn deck_y(z: f32) -> f32 { hull_top(z / 12.0 + 0.5) - BULWARK }
+const BULWARK: f32 = 0.36
+
+/// A plank bent along the hull, h above the deck. Half width a, half thickness b.
+fn Mesh.strake(mut m: Mesh, h: f32, out: f32, a: f32, b: f32, mat: f32, side: f32) {
+    let o = m.count()
+    let n = 60u32
+    for i in 0..(n + 1) {
+        let t = i.to_f32() / n.to_f32()
+        let p = above(t, h, side, -out)
+        for j in 0..9u32 {
+            let q = TAU * j.to_f32() / 8.0 + 0.3927
+            let ex = signf(cosf(q)) * std.f32.pow(absf(cosf(q)), 0.45)
+            let ey = signf(sinf(q)) * std.f32.pow(absf(sinf(q)), 0.45)
+            m.vert(v3(p.x + side * ex * a, p.y + ey * b, p.z), v3(side * cosf(q) / a, sinf(q) / b, 0.0).norm(), mat, p.z, q * 0.05)
+        }
+    }
+    for i in 0..n { for j in 0..8u32 {
+        let q = o + i * 9 + j
+        m.tri(q, q + 1, q + 10)
+        m.tri(q, q + 10, q + 9)
+    } }
+}
+
+fn Mesh.hull(mut m: Mesh) {
+    let nz = 64u32
+    let nu = 22u32
+    for sd in 0..2u32 {
+        let side = if sd == 0 { 1.0f32 } else { -1.0f32 }
+        let o = m.count()
+        for i in 0..(nz + 1) { for j in 0..(nu + 1) {
+            let t = i.to_f32() / nz.to_f32()
+            let u = j.to_f32() / nu.to_f32()
+            let uu = u * u * 0.6 + u * 0.4
+            let p = skin(t, uu, side)
+            let du = skin(t, minf(uu + 0.01, 1.0), side).sub(skin(t, maxf(uu - 0.01, 0.0), side))
+            let dt = skin(minf(t + 0.004, 1.0), uu, side).sub(skin(maxf(t - 0.004, 0.0), uu, side))
+            let n = du.cross(dt).mul(side).norm()
+            // Strakes are cut narrower toward the ends, so count them up the side, not in metres.
+            m.vert(p, if n.x * side < -0.05 { n.mul(-1.0) } else { n }, M_HULL, p.z + side * 31.0, uu * 2.24)
+        } }
+        for i in 0..nz { for j in 0..nu {
+            let a = o + i * (nu + 1) + j
+            m.tri(a, a + 1, a + nu + 2)
+            m.tri(a, a + nu + 2, a + nu + 1)
+        } }
+        for j in 0..nu {
+            let a = skin(0.0, j.to_f32() / nu.to_f32(), side)
+            let b = skin(0.0, (j.to_f32() + 1.0) / nu.to_f32(), side)
+            m.quad(v3(0.0, a.y, a.z), a, b, v3(0.0, b.y, b.z), v3(0.0, 0.0, -1.0), M_HULL)
+            let q = m.v.len() - 4 * VF
+            for k in 0..4u64 { m.v[q + k * VF + 7] = m.v[q + k * VF]; m.v[q + k * VF + 8] = m.v[q + k * VF + 1] + 0.82 }
+        }
+        // Inside of the bulwark, with a frame every half metre.
+        for i in 0..nz {
+            let a = i.to_f32() / nz.to_f32()
+            let b = (i.to_f32() + 1.0) / nz.to_f32()
+            m.quad(above(a, 0.0, side, 0.05), above(b, 0.0, side, 0.05), above(b, BULWARK, side, 0.05), above(a, BULWARK, side, 0.05), v3(-side, 0.12, 0.0).norm(), M_WHITE)
+        }
+        for i in 0..21u32 {
+            let p = above(0.03 + i.to_f32() * 0.044, 0.17, side, 0.09)
+            if absf(p.x) > 0.12 { m.block(p, v3(0.045, 0.18, 0.04), 1, M_WHITE) }
+        }
+        // Cap rail, then two rubbing strakes.
+        m.strake(BULWARK + 0.025, -0.02, 0.095, 0.032, M_VARNISH, side)
+        m.strake(0.03, 0.03, 0.055, 0.05, M_SPAR, side)
+        m.strake(-0.33, 0.015, 0.03, 0.032, M_SPAR, side)
+    }
+    for q in 0..2u32 { m.block(v3(0.0, hull_top(0.0) + (if q == 0 { 0.025 } else { -0.33 }), -6.0), v3(hull_w(0.0) + 0.05, if q == 0 { 0.032 } else { 0.05 }, if q == 0 { 0.09 } else { 0.05 }), 0, if q == 0 { M_VARNISH } else { M_SPAR }) }
+    m.block(v3(0.0, hull_top(0.0) - 0.17, -5.94), v3(hull_w(0.0) * 0.98, 0.18, 0.012), 0, M_WHITE)
+    for i in 0..nz {
+        let a = i.to_f32() / nz.to_f32()
+        let b = (i.to_f32() + 1.0) / nz.to_f32()
+        let p = above(a, 0.0, 1.0, 0.02)
+        let q = above(b, 0.0, 1.0, 0.02)
+        let o = m.count()
+        // Decks are cambered so water runs off.
+        for k in 0..2u32 { for j in 0..9u32 {
+            let e = if k == 0 { p } else { q }
+            let f = j.to_f32() / 4.0 - 1.0
+            m.vert(v3(e.x * f, e.y + 0.07 * (1.0 - f * f) * minf(e.x, 1.0), e.z), v3(0.08 * f, 1.0, 0.0).norm(), M_DECK, e.z, e.x * f)
+        } }
+        for j in 0..8u32 {
+            m.tri(o + j, o + j + 9, o + j + 10)
+            m.tri(o + j, o + j + 10, o + j + 1)
+        }
+    }
+    // Keel, then the stem rising past the rail.
+    let last = v3(0.0, hull_keel(0.0) - 0.05, -6.0)
+    for i in 0..30u32 {
+        let t = (i.to_f32() + 1.0) / 30.0
+        let p = v3(0.0, hull_keel(t) - 0.05, (t - 0.5) * 12.0 + 0.04)
+        m.rail(last, p, 0.075, M_SPAR)
+        last = p
+    }
+    m.rail(last, v3(0.0, hull_top(1.0) + 0.16, 6.07), 0.075, M_SPAR)
+    // Rudder on iron straps.
+    m.block(v3(0.0, 0.10, -6.26), v3(0.03, 0.92, 0.22), 1, M_SPAR)
+    for k in 0..3u32 { m.block(v3(0.0, -0.5 + k.to_f32() * 0.6, -6.16), v3(0.045, 0.03, 0.18), 2, M_IRON) }
+}
+/// A window on a wall facing x or z: timber frame, brass-pinned, with glass set in it.
+fn Mesh.window(mut m: Mesh, c: V3, hw: f32, hh: f32, d: V3) {
+    let along = if absf(d.x) > 0.5 { v3(0.0, 0.0, 1.0) } else { v3(1.0, 0.0, 0.0) }
+    let up = v3(0.0, 1.0, 0.0)
+    let g = if absf(d.x) > 0.5 { 2u32 } else { 0u32 }
+    let e = d.mul(0.018)
+    let deep = v3(absf(d.x) * 0.022, 0.0, absf(d.z) * 0.022)
+    m.side(c.mad(d, 0.006), along.mul(hw), up.mul(hh), d, M_GLASS)
+    for q in 0..2u32 {
+        let s = if q == 0 { 1.0f32 } else { -1.0f32 }
+        m.block(c.add(e).mad(up, s * hh), deep.add(along.mul(hw + 0.035)).add(v3(0.0, 0.035, 0.0)), g, M_VARNISH)
+        m.block(c.add(e).mad(along, s * hw), deep.add(along.mul(0.035)).add(v3(0.0, hh, 0.0)), 1, M_VARNISH)
+    }
+    m.block(c.add(e), deep.mul(0.7).add(along.mul(0.014)).add(v3(0.0, hh, 0.0)), 1, M_VARNISH)
+}
+/// A cambered roof with an overhang.
+fn Mesh.roof(mut m: Mesh, hw: f32, z0: f32, z1: f32, y: f32, rise: f32) {
+    let n = 10u32
+    for i in 0..n {
+        let a = i.to_f32() / 5.0 - 1.0
+        let b = a + 0.2
+        let p = v3(hw * a, y + rise * (1.0 - a * a), z0)
+        let q = v3(hw * b, y + rise * (1.0 - b * b), z0)
+        let l = v3(0.0, 0.0, z1 - z0)
+        let mid = v3(rise * (a + b) / hw, 1.0, 0.0).norm()
+        let up = v3(0.0, 0.055, 0.0)
+        m.quad(p.add(up), p.add(up).add(l), q.add(up).add(l), q.add(up), mid, M_WHITE)
+        m.quad(p, p.add(l), q.add(l), q, mid.mul(-1.0), M_VARNISH)
+        m.quad(p, q, q.add(up), p.add(up), v3(0.0, 0.0, -1.0), M_VARNISH)
+        m.quad(p.add(l), q.add(l), q.add(l).add(up), p.add(l).add(up), v3(0.0, 0.0, 1.0), M_VARNISH)
+    }
+    for q in 0..2u32 {
+        let s = if q == 0 { 1.0f32 } else { -1.0f32 }
+        m.block(v3(s * hw, y + 0.025, (z0 + z1) * 0.5), v3(0.022, 0.045, (z1 - z0) * 0.5 + 0.02), 2, M_VARNISH)
+    }
+}
+
+fn boat() -> Mesh {
+    let v: Vec<f32> = []
+    let i: Vec<u32> = []
+    let m = Mesh { v: v, i: i }
+    let up = v3(0.0, 1.0, 0.0)
+    m.hull()
+    // Low cabin forward, wheelhouse behind it.
+    m.block(v3(0.0, 0.88, 0.85), v3(1.02, 0.42, 1.55), 2, M_VARNISH)
+    m.roof(1.10, -0.7, 2.48, 1.29, 0.10)
+    m.block(v3(0.0, 1.62, -1.95), v3(0.98, 1.12, 1.25), 1, M_VARNISH)
+    m.roof(1.16, -3.42, -0.42, 2.73, 0.13)
+    for sd in 0..2u32 {
+        let s = if sd == 0 { 1.0f32 } else { -1.0f32 }
+        // Corner posts and a sill, so the panels look built, not extruded.
+        m.block(v3(s * 0.98, 1.62, -0.70), v3(0.045, 1.12, 0.045), 1, M_VARNISH)
+        m.block(v3(s * 0.98, 1.62, -3.20), v3(0.045, 1.12, 0.045), 1, M_VARNISH)
+        m.block(v3(s * 0.995, 1.66, -1.95), v3(0.03, 0.035, 1.25), 2, M_WHITE)
+        m.block(v3(s * 1.03, 0.60, 0.85), v3(0.03, 0.05, 1.57), 2, M_WHITE)
+        m.window(v3(s * 0.98, 2.17, -1.33), 0.44, 0.34, v3(s, 0.0, 0.0))
+        m.window(v3(s * 0.98, 2.17, -2.50), 0.44, 0.34, v3(s, 0.0, 0.0))
+        for k in 0..3u32 {
+            let c = v3(s * 1.022, 0.96, -0.15 + k.to_f32() * 0.95)
+            m.disc(c.add(v3(s * 0.008, 0.0, 0.0)), v3(s, 0.0, 0.0), 0.125, M_GLASS)
+            m.ring(c, v3(s, 0.0, 0.0), 0.135, 0.028, 0.9, M_BRASS)
+            for b in 0..6u32 {
+                let a = TAU * b.to_f32() / 6.0
+                m.ball(c.add(v3(s * 0.024, 0.140 * sinf(a), 0.140 * cosf(a))), v3(0.009, 0.009, 0.009), M_BRASS, 4)
+            }
+        }
+        // Lifebuoy on the wheelhouse side, with its grab line.
+        m.ring(v3(s * 1.045, 1.18, -1.95), v3(s, 0.0, 0.0), 0.27, 0.065, 0.8, M_RING)
+        m.ring(v3(s * 1.065, 1.18, -1.95), v3(s, 0.0, 0.0), 0.335, 0.010, 1.0, M_ROPE)
+        // Handrails.
+        m.rail(v3(s * 0.62, 1.47, -0.3), v3(s * 0.62, 1.47, 2.1), 0.020, M_BRASS)
+        for k in 0..4u32 { m.tube(v3(s * 0.62, 1.36, -0.3 + k.to_f32() * 0.8), v3(s * 0.62, 1.47, -0.3 + k.to_f32() * 0.8), 0.014, M_BRASS) }
+        // Old tyres hung over the side.
+        for k in 0..4u32 {
+            let t = 0.17 + k.to_f32() * 0.155
+            let p = above(t, -0.30, s, -0.12)
+            m.ring(p, v3(s, 0.10, 0.0).norm(), 0.235, 0.095, 0.95, M_RUBBER)
+            m.line(p.add(v3(-s * 0.02, 0.23, 0.0)), above(t, BULWARK + 0.07, s, -0.05), 0.0, 0.014)
+            m.line(above(t, BULWARK + 0.07, s, -0.05), above(t, BULWARK - 0.05, s, 0.13), 0.0, 0.014)
+        }
+        // Mooring bitts fore and aft.
+        for k in 0..2u32 {
+            let z = if k == 0 { -5.2f32 } else { 3.9 }
+            let x = if k == 0 { 1.25f32 } else { 0.50 }
+            m.block(v3(s * x, deck_y(z) + 0.24, z), v3(0.055, 0.26, 0.055), 1, M_SPAR)
+            for q in 0..4u32 { m.ring(v3(s * x, deck_y(z) + 0.20 + q.to_f32() * 0.036, z), up, 0.075, 0.018, 1.0, M_ROPE) }
+        }
+        // Shrouds with ratlines, set up on deadeyes.
+        let head = v3(s * 0.05, 6.35, 2.95)
+        for k in 0..3u32 {
+            let t = 0.655 + k.to_f32() * 0.045
+            let foot = above(t, BULWARK + 0.05, s, -0.06)
+            let eye = foot.add(head.sub(foot).mul(0.075))
+            m.ball(foot.add(v3(0.0, 0.05, 0.0)), v3(0.03, 0.06, 0.06), M_SPAR, 6)
+            m.ball(eye, v3(0.03, 0.06, 0.06), M_SPAR, 6)
+            for q in 0..3u32 { m.line(foot.add(v3(0.0, 0.05, (q.to_f32() - 1.0) * 0.03)), eye.add(v3(0.0, 0.0, (q.to_f32() - 1.0) * 0.03)), 0.0, 0.007) }
+            m.line(eye, head, 0.0, 0.013)
+            m.block(above(t, BULWARK - 0.24, s, -0.035), v3(0.012, 0.22, 0.022), 1, M_IRON)
+        }
+        for k in 0..12u32 {
+            let f = 0.13 + k.to_f32() * 0.062
+            let a = above(0.655, BULWARK + 0.05, s, -0.06)
+            let b = above(0.745, BULWARK + 0.05, s, -0.06)
+            m.line(a.add(head.sub(a).mul(f)), b.add(head.sub(b).mul(f)), 0.012, 0.008)
+        }
+        // Sidelights in their boxes.
+        m.block(v3(s * 1.06, 2.52, -0.62), v3(0.05, 0.10, 0.10), 1, if sd == 0 { M_BLUE } else { M_RING })
+        m.ball(v3(s * 1.10, 2.52, -0.56), v3(0.035, 0.05, 0.035), M_LAMP, 6)
+    }
+    // Wheelhouse front and back.
+    m.block(v3(0.0, 1.66, -0.69), v3(0.98, 0.035, 0.03), 0, M_WHITE)
+    for k in 0..3u32 { m.window(v3(-0.62 + k.to_f32() * 0.62, 2.17, -0.70), 0.25, 0.34, v3(0.0, 0.0, 1.0)) }
+    m.block(v3(0.25, 1.42, -3.21), v3(0.34, 0.90, 0.025), 1, M_BLUE)
+    m.window(v3(0.25, 1.95, -3.235), 0.20, 0.22, v3(0.0, 0.0, -1.0))
+    m.ball(v3(-0.02, 1.35, -3.27), v3(0.03, 0.03, 0.03), M_BRASS, 8)
+    m.window(v3(-0.50, 2.10, -3.20), 0.26, 0.28, v3(0.0, 0.0, -1.0))
+    // Skylight and a cowl vent on the cabin roof.
+    m.block(v3(0.0, 1.46, 0.95), v3(0.36, 0.09, 0.44), 2, M_VARNISH)
+    m.quad(v3(-0.32, 1.556, 0.55), v3(0.32, 1.556, 0.55), v3(0.32, 1.556, 1.35), v3(-0.32, 1.556, 1.35), up, M_GLASS)
+    for k in 0..5u32 { m.tube(v3(-0.26 + k.to_f32() * 0.13, 1.575, 0.52), v3(-0.26 + k.to_f32() * 0.13, 1.575, 1.38), 0.010, M_BRASS) }
+    m.tube(v3(0.62, 1.32, 2.05), v3(0.62, 1.66, 2.05), 0.075, M_BLUE)
+    m.ball(v3(0.62, 1.72, 2.08), v3(0.12, 0.13, 0.11), M_BLUE, 12)
+    m.disc(v3(0.62, 1.73, 2.192), v3(0.0, 0.1, 1.0).norm(), 0.095, M_RUBBER)
+    m.ring(v3(0.62, 1.73, 2.18), v3(0.0, 0.1, 1.0).norm(), 0.10, 0.015, 1.0, M_BRASS)
+    // Stove pipe.
+    m.tube(v3(-0.55, 2.80, -2.7), v3(-0.55, 3.38, -2.7), 0.065, M_IRON)
+    m.cone(v3(-0.55, 3.42, -2.7), v3(-0.55, 3.54, -2.7), 0.15, 0.01, 14, 0.0, M_IRON)
+    m.tube(v3(-0.55, 3.36, -2.7), v3(-0.55, 3.44, -2.7), 0.02, M_IRON)
+    // Engine exhaust, lagged where it leaves the roof, with a rain flap that lifts as it runs.
+    m.tube(v3(0.55, 2.80, -2.85), v3(0.55, 3.92, -2.85), 0.060, M_IRON)
+    m.tube(v3(0.55, 2.80, -2.85), v3(0.55, 3.12, -2.85), 0.095, M_ROPE)
+    m.ring(v3(0.55, 3.92, -2.85), up, 0.058, 0.012, 1.0, M_IRON)
+    m.disc(v3(0.55, 3.925, -2.85), up, 0.052, M_RUBBER)
+    m.block(v3(0.55, 3.985, -2.925), v3(0.055, 0.055, 0.006), 0, M_IRON)
+    m.line(v3(0.55, 3.60, -2.85), v3(0.98, 2.80, -2.2), 0.0, 0.006)
+    m.line(v3(0.55, 3.60, -2.85), v3(0.95, 2.80, -3.3), 0.0, 0.006)
+    // Mast, boom and a tan sail stowed along it.
+    let foot = v3(0.0, deck_y(2.95) + 0.05, 2.95)
+    m.cone(foot, v3(0.0, 6.9, 2.93), 0.105, 0.06, 18, 0.0, M_SPAR)
+    m.ball(v3(0.0, 6.93, 2.93), v3(0.085, 0.045, 0.085), M_SPAR, 10)
+    for k in 0..3u32 { m.ring(v3(0.0, 1.5 + k.to_f32() * 0.05, 2.95), up, 0.115, 0.02, 1.0, M_ROPE) }
+    m.ring(v3(0.0, 6.35, 2.935), up, 0.082, 0.02, 1.6, M_IRON)
+    m.block(foot.add(v3(0.0, 0.05, 0.0)), v3(0.22, 0.07, 0.22), 0, M_SPAR)
+    let b0 = v3(0.0, 3.12, 2.80)
+    let b1 = v3(0.0, 3.36, -3.9)
+    m.cone(b0, b1, 0.065, 0.05, 14, 0.0, M_SPAR)
+    m.ball(b0, v3(0.08, 0.08, 0.08), M_IRON, 8)
+    let o = m.count()
+    for k in 0..73u32 {
+        let t = k.to_f32() / 72.0
+        let p = b0.add(b1.sub(b0).mul(0.02 + 0.93 * t))
+        // Pinched where it is tied, sagging between ties.
+        let tie = absf(sinf(t * PI * 9.0))
+        let r = (0.075 + 0.075 * std.f32.sqrt(tie)) * (1.0 - 0.35 * t) * smooth(-0.02, 0.05, t) * smooth(1.02, 0.97, t)
+        for j in 0..19u32 {
+            let a = TAU * j.to_f32() / 18.0
+            let fold = 1.0 + 0.13 * sinf(a * 5.0 + 3.0 * sinf(t * 23.0)) + 0.06 * sinf(a * 9.0 - t * 41.0)
+            let n = v3(cosf(a), sinf(a), 0.0)
+            m.vert(p.add(v3(0.0, 0.075 + r * 0.55, 0.0)).add(v3(n.x * r * fold, n.y * r * fold * 1.05, 0.0)), v3(n.x + 0.5 * cosf(a * 5.0 + 3.0 * sinf(t * 23.0)) * -n.y, n.y + 0.5 * cosf(a * 5.0 + 3.0 * sinf(t * 23.0)) * n.x, 0.0).norm(), M_CANVAS, t * 6.2, a * 0.14)
+        }
+    }
+    for k in 0..72u32 { for j in 0..18u32 {
+        let q = o + k * 19 + j
+        m.tri(q, q + 1, q + 20)
+        m.tri(q, q + 20, q + 19)
+    } }
+    for k in 0..8u32 {
+        let t = (k.to_f32() + 1.0) / 9.0
+        let p = b0.add(b1.sub(b0).mul(0.02 + 0.93 * t))
+        m.ring(p.add(v3(0.0, 0.05, 0.0)), v3(0.0, -0.03, 1.0).norm(), 0.105 * (1.0 - 0.2 * t), 0.014, 1.0, M_ROPE)
+    }
+    // Bowsprit, stays, topping lift, mainsheet and halyards.
+    m.cone(v3(0.0, hull_top(1.0) + 0.10, 4.9), v3(0.0, hull_top(1.0) + 0.34, 7.35), 0.075, 0.05, 14, 0.0, M_SPAR)
+    m.line(v3(0.0, hull_top(1.0) + 0.34, 7.25), v3(0.0, 6.4, 3.0), 0.0, 0.014)
+    m.line(v3(0.0, hull_top(1.0) + 0.10, 6.1), v3(0.0, 5.7, 3.0), 0.0, 0.012)
+    m.line(v3(0.0, hull_top(1.0) + 0.30, 7.25), v3(0.0, 0.95, 6.08), 0.0, 0.012)
+    m.line(v3(0.0, 6.6, 2.9), b1.add(v3(0.0, 0.05, 0.1)), 0.10, 0.009)
+    for q in 0..3u32 {
+        let x = (q.to_f32() - 1.0) * 0.05
+        m.line(b1.add(v3(x, -0.08, 0.5)), v3(x, deck_y(-4.4) + 0.12, -4.4), 0.0, 0.011)
+        m.line(v3(0.09 * cosf(q.to_f32() * 2.0), 6.2, 2.94 + 0.07 * sinf(q.to_f32() * 2.0)), v3(0.15 * cosf(q.to_f32() * 2.0), 1.6, 2.95 + 0.13 * sinf(q.to_f32() * 2.0)), 0.0, 0.008)
+    }
+    m.ball(v3(0.0, deck_y(-4.4) + 0.12, -4.4), v3(0.07, 0.09, 0.05), M_SPAR, 8)
+    m.block(v3(0.0, deck_y(-4.4) + 0.05, -4.4), v3(0.75, 0.035, 0.05), 0, M_IRON)
+    // Brass lantern on the mast and a masthead light.
+    for q in 0..2u32 {
+        let y = if q == 0 { 4.3f32 } else { 6.965 }
+        let z = if q == 0 { 3.17f32 } else { 2.93 }
+        m.tube(v3(0.0, y, z), v3(0.0, y + 0.03, z), 0.07, M_BRASS)
+        m.disc(v3(0.0, y + 0.03, z), up, 0.07, M_BRASS)
+        if q == 0 { m.rail(v3(0.0, y - 0.10, 2.98), v3(0.0, y - 0.01, z), 0.014, M_IRON) }
+        m.ball(v3(0.0, y + 0.10, z), v3(0.045, 0.07, 0.045), M_LAMP, 8)
+        m.cone(v3(0.0, y + 0.17, z), v3(0.0, y + 0.25, z), 0.075, 0.02, 12, 0.0, M_BRASS)
+        for k in 0..4u32 {
+            let a = TAU * k.to_f32() / 4.0
+            m.tube(v3(0.06 * cosf(a), y, z + 0.06 * sinf(a)), v3(0.06 * cosf(a), y + 0.18, z + 0.06 * sinf(a)), 0.006, M_BRASS)
+        }
+    }
+    // Foredeck: windlass, chain, anchor, coils.
+    let wy = deck_y(4.55)
+    for q in 0..2u32 {
+        let s = if q == 0 { 1.0f32 } else { -1.0f32 }
+        m.block(v3(s * 0.30, wy + 0.24, 4.55), v3(0.05, 0.24, 0.09), 1, M_SPAR)
+        m.tube(v3(s * 0.33, wy + 0.32, 4.55), v3(s * 0.48, wy + 0.32, 4.55), 0.075, M_IRON)
+    }
+    m.tube(v3(-0.30, wy + 0.32, 4.55), v3(0.30, wy + 0.32, 4.55), 0.095, M_SPAR)
+    for k in 0..6u32 { m.ring(v3(-0.10 + k.to_f32() * 0.038, wy + 0.32, 4.55), v3(1.0, 0.0, 0.0), 0.108, 0.016, 1.0, M_IRON) }
+    for k in 0..18u32 {
+        let t = k.to_f32() / 17.0
+        let z = 4.68 + t * 1.05
+        m.ring(v3(0.02, mixf(wy + 0.30, hull_top(z / 12.0 + 0.5) + 0.07, smooth(0.0, 1.0, t)), z), (if k % 2 == 0 { v3(1.0, 0.0, 0.0) } else { v3(0.0, 1.0, 0.1).norm() }), 0.030, 0.010, 1.0, M_IRON)
+    }
+    let ap = above(0.925, 0.02, -1.0, -0.10)
+    m.tube(ap.add(v3(0.0, 0.42, 0.10)), ap.add(v3(0.0, -0.48, -0.06)), 0.032, M_IRON)
+    m.ring(ap.add(v3(0.0, 0.48, 0.11)), v3(1.0, 0.0, 0.0), 0.06, 0.014, 1.0, M_IRON)
+    m.tube(ap.add(v3(-0.02, 0.30, -0.24)), ap.add(v3(-0.02, 0.34, 0.42)), 0.026, M_SPAR)
+    for q in 0..2u32 {
+        let s = if q == 0 { 1.0f32 } else { -1.0f32 }
+        m.rail(ap.add(v3(0.0, -0.48, -0.06)), ap.add(v3(-0.02, -0.40, -0.06 + s * 0.20)), 0.030, M_IRON)
+        m.cone(ap.add(v3(-0.02, -0.40, -0.06 + s * 0.20)), ap.add(v3(-0.03, -0.20, -0.06 + s * 0.33)), 0.045, 0.006, 8, 0.0, M_IRON)
+    }
+    m.coil(v3(0.62, deck_y(3.4) + 0.05, 3.45), 0.24)
+    m.coil(v3(-0.95, deck_y(-4.7) + 0.05, -4.75), 0.28)
+    m.coil(v3(0.45, deck_y(-5.3) + 0.06, -5.35), 0.22)
+    // Working gear aft: barrels, a crate, a coaming hatch.
+    m.barrel(v3(1.15, deck_y(-3.9) + 0.03, -4.0), 0.29, 0.78)
+    m.barrel(v3(1.12, deck_y(-4.6) + 0.03, -4.62), 0.27, 0.72)
+    m.block(v3(0.0, deck_y(-3.95) + 0.17, -3.95), v3(0.48, 0.14, 0.36), 0, M_SPAR)
+    m.block(v3(0.0, deck_y(-3.95) + 0.33, -3.95), v3(0.53, 0.028, 0.41), 0, M_BLUE)
+    for q in 0..5u32 { m.block(v3(-1.15, deck_y(-4.0) + 0.08 + q.to_f32() * 0.095, -3.78), v3(0.30, 0.038, 0.012), 0, M_SPAR) ; m.block(v3(-1.15, deck_y(-4.0) + 0.08 + q.to_f32() * 0.095, -4.22), v3(0.30, 0.038, 0.012), 0, M_SPAR); m.block(v3(-0.85, deck_y(-4.0) + 0.08 + q.to_f32() * 0.095, -4.0), v3(0.012, 0.038, 0.22), 2, M_SPAR); m.block(v3(-1.45, deck_y(-4.0) + 0.08 + q.to_f32() * 0.095, -4.0), v3(0.012, 0.038, 0.22), 2, M_SPAR) }
+    m.coil(v3(-1.15, deck_y(-4.0) + 0.16, -4.0), 0.17)
+    m
+}
+
+/// Writes the boat's vertices then indices, and returns the index count.
+@export("g_boat_mesh")
+pub fn g_boat_mesh(mut v: [f32], mut ix: [u32]) -> u32 {
+    let m = boat()
+    for i in 0..std.num.min(m.v.len(), v.len()) { v[i] = m.v[i] }
+    for i in 0..std.num.min(m.i.len(), ix.len()) { ix[i] = m.i[i] }
+    m.i.len().to_u32()
+}

@@ -1,0 +1,365 @@
+namespace sea
+
+// A 12 m wooden boat. The hull is filled with small blocks of volume. Each one that is under
+// the local wave surface pushes up with the weight of the water it displaces.
+// Local axes: z forward, y up, x to port. y = 0 is the waterline at rest.
+pub const B_POS: u64 = 0
+pub const B_ROT: u64 = 3        // quaternion x y z w
+pub const B_VEL: u64 = 7
+pub const B_ANG: u64 = 10       // turn rate, world axes
+pub const B_THR: u64 = 13
+pub const B_RUD: u64 = 14
+pub const B_MASS: u64 = 15
+pub const B_WET: u64 = 16       // share of the hull under water
+pub const B_SLAM: u64 = 17      // how hard the hull just hit the water
+pub const B_COUNT: u64 = 18
+pub const B_SEED: u64 = 19
+pub const B_NEXT: u64 = 20      // next free drop
+pub const B_ACC: u64 = 21
+pub const B_FIRE: u64 = 22      // counts engine firings
+pub const VOX: u64 = 32         // x y z volume
+const VOX_MAX: u64 = 700
+pub const DROPS: u64 = 2900     // x y z size vx vy vz age life kind
+pub const DROP_N: u64 = 2400
+pub const DROP_W: u64 = 10
+const LEN: f32 = 12.0
+const RHO: f32 = 1025.0
+
+@export("g_boat_size")
+pub fn g_boat_size() -> u32 { (DROPS + DROP_N * DROP_W).to_u32() }
+
+pub fn hull_w(t: f32) -> f32 {
+    let f = clampf((t - 0.42) / 0.58, 0.0, 1.0)
+    (1.82 + 0.18 * smooth(0.0, 0.35, t)) * (1.0 - std.f32.pow(f, 2.5) * 0.985)
+}
+pub fn hull_keel(t: f32) -> f32 {
+    let f = clampf((t - 0.62) / 0.38, 0.0, 1.0)
+    -0.82 + 1.55 * f * f * f
+}
+/// The sheer: low amidships, sweeping up to the bow and a little to the stern.
+pub fn hull_top(t: f32) -> f32 {
+    let a = maxf(0.0, 1.0 - t / 0.42)
+    let f = maxf(0.0, (t - 0.32) / 0.68)
+    0.98 + 0.26 * a * a + 1.05 * f * f
+}
+/// Half width at height u, 0 at the keel and 1 at the deck edge.
+pub fn hull_at(t: f32, u: f32) -> f32 {
+    let r = 1.0 - clampf(u, 0.0, 1.0)
+    let flare = 1.0 - 0.14 * r
+    hull_w(t) * std.f32.pow(1.0 - r * r * r, 0.72) * flare
+}
+
+@export("g_boat_init")
+pub fn g_boat_init(mut b: [f32], x: f32, z: f32, heading: f32) {
+    for i in 0..b.len() { b[i] = 0.0 }
+    b[B_POS] = x
+    b[B_POS + 2] = z
+    b[B_ROT + 1] = sinf(heading * 0.5)
+    b[B_ROT + 3] = cosf(heading * 0.5)
+    b[B_SEED] = 7.0
+    let n = 0u64
+    let under = 0.0f32
+    for iz in 0..18u64 { for ix in 0..6u64 { for iy in 0..8u64 {
+        let t = (iz.to_f32() + 0.5) / 18.0
+        let px = (ix.to_f32() - 2.5) * 0.66
+        let py = -0.7 + iy.to_f32() * 0.4
+        let k = hull_keel(t)
+        let s = hull_top(t)
+        let inside = if py < s { py > k && absf(px) < hull_at(t, (py - k) / (s - k)) }
+            else { t > 0.28 && t < 0.68 && absf(px) < 1.3 }     // the cabin is watertight, so it rights itself
+        if inside && n < VOX_MAX {
+            let vol = 0.66 * 0.4 * LEN / 18.0
+            b[VOX + n * 4] = px
+            b[VOX + n * 4 + 1] = py
+            b[VOX + n * 4 + 2] = (t - 0.5) * LEN
+            b[VOX + n * 4 + 3] = vol
+            under += vol * clampf(0.5 - py / 0.4, 0.0, 1.0)
+            n += 1
+        }
+    } } }
+    b[B_COUNT] = n.to_f32()
+    b[B_MASS] = under * RHO
+}
+
+@derive(Copy)
+pub struct Rot { x: V3, y: V3, z: V3 }
+pub fn axes(b: [f32]) -> Rot {
+    let x = b[B_ROT]
+    let y = b[B_ROT + 1]
+    let z = b[B_ROT + 2]
+    let w = b[B_ROT + 3]
+    Rot {
+        x: v3(1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y + z * w), 2.0 * (x * z - y * w)),
+        y: v3(2.0 * (x * y - z * w), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z + x * w)),
+        z: v3(2.0 * (x * z + y * w), 2.0 * (y * z - x * w), 1.0 - 2.0 * (x * x + y * y)),
+    }
+}
+pub fn Rot.out(r: Rot, p: V3) -> V3 { r.x.mul(p.x).add(r.y.mul(p.y)).add(r.z.mul(p.z)) }
+pub fn Rot.back(r: Rot, p: V3) -> V3 { v3(p.dot(r.x), p.dot(r.y), p.dot(r.z)) }
+pub fn at3(b: [f32], i: u64) -> V3 { v3(b[i], b[i + 1], b[i + 2]) }
+pub fn put3(mut b: [f32], i: u64, p: V3) {
+    b[i] = p.x
+    b[i + 1] = p.y
+    b[i + 2] = p.z
+}
+fn roll(mut b: [f32]) -> f32 {
+    let s = b[B_SEED].to_u32()
+    b[B_SEED] = ((s + 1u32) % 8000000u32).to_f32()
+    unit(s)
+}
+
+pub fn throw_drop(mut b: [f32], p: V3, v: V3, size: f32, life: f32, kind: f32) {
+    let i = b[B_NEXT].to_u64()
+    b[B_NEXT] = ((i + 1) % DROP_N).to_f32()
+    let o = DROPS + i * DROP_W
+    put3(mut b, o, p)
+    b[o + 3] = size
+    put3(mut b, o + 4, v)
+    b[o + 7] = 0.0001
+    b[o + 8] = life
+    b[o + 9] = kind
+}
+
+/// Input: throttle -1..1, rudder -1..1 (+ to starboard).
+@export("g_boat_step")
+pub fn g_boat_step(mut b: [f32], mut m: [f32], input: [f32], dt: f32) {
+    let n = b[B_COUNT].to_u64()
+    let mass = b[B_MASS]
+    b[B_THR] = b[B_THR] + (input[0] - b[B_THR]) * ease(1.6, dt)
+    b[B_RUD] = b[B_RUD] + (input[1] - b[B_RUD]) * ease(4.0, dt)
+    let subs = 2u64
+    let h = dt / subs.to_f32()
+    let slam = 0.0f32
+    for sub in 0..subs {
+        let r = axes(b)
+        let pos = at3(b, B_POS)
+        let vel = at3(b, B_VEL)
+        let ang = at3(b, B_ANG)
+        // Weight acts a little below the waterline.
+        let force = v3(0.0, -mass * G, 0.0)
+        let turn = v3(0.0, 0.0, 0.0)
+        let wet = 0.0f32
+        let all = 0.0f32
+        for i in 0..n {
+            let o = VOX + i * 4
+            let arm = r.out(v3(b[o], b[o + 1] + 0.28, b[o + 2]))
+            let p = pos.add(arm).add(r.y.mul(-0.28))
+            let s = surface(m, p.x, p.z)
+            let f = clampf((s.p.y - p.y) / 0.42 + 0.5, 0.0, 1.0)
+            let vol = b[o + 3]
+            all += vol
+            if f <= 0.0 { continue }
+            wet += vol * f
+            let mv = vel.add(ang.cross(arm))
+            // No real sea moves faster than this. A sudden change of weather can look as if it does.
+            let flow = v3(clampf(s.v.x, -12.0, 12.0), clampf(s.v.y, -12.0, 12.0), clampf(s.v.z, -12.0, 12.0))
+            let rel = r.back(mv.sub(flow))
+            // Slow along the hull, stubborn across it, firm up and down.
+            let q = vol * f
+            let drag = v3(
+                -rel.x * (900.0 + 650.0 * minf(absf(rel.x), 14.0)),
+                -rel.y * (1500.0 + 420.0 * minf(absf(rel.y), 14.0)),
+                -rel.z * (130.0 + 3.0 * absf(rel.z)))
+            let push = r.out(drag.mul(q)).add(v3(0.0, RHO * G * q, 0.0))
+            force = force.add(push)
+            turn = turn.add(arm.cross(push))
+            // The displaced water answers: this is what makes the wake.
+            press_soft(mut m, p.x, p.z, 0.36 * q / (WAKE_CELL * WAKE_CELL), h)
+            // Hitting the water hard throws spray.
+            let hit = -rel.y
+            if f < 0.95 && hit > 1.1 && b[o + 2] > -1.0 {
+                slam = maxf(slam, hit)
+                if absf(b[o]) > 0.6 || b[o + 2] > 3.5 {
+                    if roll(mut b) < (hit - 0.9) * 0.16 {
+                        let side = if b[o] > 0.0 { 1.0f32 } else { -1.0f32 }
+                        let a = roll(mut b)
+                        let c = roll(mut b)
+                        let e = roll(mut b)
+                        let up = r.out(v3(side * (1.4 + 2.6 * a) * (0.5 + 0.12 * hit), 1.2 + hit * (0.35 + 0.65 * c), 1.0 + e * 2.0)).add(vel.mul(0.55))
+                        throw_drop(mut b, v3(p.x, s.p.y + 0.1, p.z).add(r.x.mul(side * 0.5)), up, 0.10 + 0.26 * a, 0.9 + 1.0 * c, 0.0)
+                        if c > 0.6 { throw_drop(mut b, v3(p.x, s.p.y + 0.2, p.z), up.mul(0.7), 0.5 + 0.5 * a, 1.0 + e, 1.0) }
+                    }
+                }
+            }
+        }
+        b[B_WET] = wet / maxf(all, 0.001)
+        // Propellers work only while the stern is in the water.
+        let sp = pos.add(r.z.mul(-5.0)).add(r.y.mul(-0.5))
+        let sw = surface(m, sp.x, sp.z)
+        let grip = clampf((sw.p.y - sp.y) * 1.5 + 0.2, 0.0, 1.0)
+        let thr = b[B_THR]
+        let fwd = vel.dot(r.z)
+        let pull = r.z.mul((if thr > 0.0 { 84000.0 } else { 30000.0 }) * thr * grip)
+        let steer = r.x.mul(b[B_RUD] * grip * (3500.0 * absf(thr) + 560.0 * fwd * absf(fwd)))
+        let shove = pull.add(steer)
+        force = force.add(shove)
+        turn = turn.add(r.z.mul(-5.0).add(r.y.mul(-0.45)).cross(shove))
+        // Speed lifts the bow onto the water. The flare digs in harder the deeper it goes.
+        let bp = pos.add(r.z.mul(3.4)).add(r.y.mul(-0.4))
+        let touch = clampf((surface(m, bp.x, bp.z).p.y - bp.y) * 1.2 + 0.3, 0.0, 2.2)
+        let raise = r.y.mul(330.0 * fwd * absf(fwd) * touch)
+        force = force.add(raise)
+        turn = turn.add(r.z.mul(3.2).cross(raise))
+        // Wind on the cabin.
+        let wind = v3(cosf(m[W_DIR]), 0.0, sinf(m[W_DIR])).mul(m[W_WIND]).sub(vel)
+        force = force.add(wind.mul(9.0 * wind.len()))
+        // A hull drags some water along, which adds to its inertia, but only while it is in the water.
+        let carry = 1.0 + 0.35 * clampf(b[B_WET] * 3.0, 0.0, 1.0)
+        let nv = vel.add(force.mul(h / (mass * carry)))
+        let lt = r.back(turn)
+        let li = v3(mass * 2.3, mass * 13.0, mass * 13.0)       // pitch, yaw, roll about x, y, z
+        let la = v3(lt.x / (mass * 13.0), lt.y / li.y, lt.z / (mass * 2.3))
+        let na = ang.add(r.out(la).mul(h)).mul(1.0 - ease(0.35, h))
+        put3(mut b, B_VEL, nv)
+        put3(mut b, B_ANG, na)
+        put3(mut b, B_POS, pos.add(nv.mul(h)))
+        let q = v3(b[B_ROT], b[B_ROT + 1], b[B_ROT + 2])
+        let w = b[B_ROT + 3]
+        let dq = na.mul(w).add(na.cross(q)).mul(0.5 * h)
+        let nq = q.add(dq)
+        let nw = w - 0.5 * h * na.dot(q)
+        let l = 1.0 / sqrtf(nq.dot(nq) + nw * nw)
+        put3(mut b, B_ROT, nq.mul(l))
+        b[B_ROT + 3] = nw * l
+    }
+    b[B_SLAM] = maxf(slam, b[B_SLAM] * (1.0 - ease(5.0, dt)))
+    spray(mut b, m, dt)
+    exhaust(mut b, dt)
+}
+
+/// Crankshaft turns per second. The sound and the smoke both keep time with this.
+pub fn engine_revs(thr: f32, speed: f32, wet: f32) -> f32 {
+    5.0 + 8.5 * thr + minf(speed, 14.0) * 0.15 + (1.0 - clampf(wet, 0.0, 1.0)) * thr * 5.0
+}
+/// A three-cylinder diesel fires three times in two turns. Each firing puffs from the pipe.
+/// Pulling hard at low speed burns badly, so the smoke turns black until the boat gets moving.
+fn exhaust(mut b: [f32], dt: f32) {
+    let r = axes(b)
+    let vel = at3(b, B_VEL)
+    let thr = absf(b[B_THR])
+    let load = clampf(thr * (1.25 - vel.len() / 11.0), 0.0, 1.0)
+    let was = b[B_FIRE]
+    let now = was + engine_revs(thr, vel.len(), 1.0) * 1.5 * dt
+    let n = (std.f32.floor(now) - std.f32.floor(was)).to_u64()
+    b[B_FIRE] = if now > 3000.0 { now - 3000.0 } else { now }
+    let top = at3(b, B_POS).add(r.out(v3(0.55, 4.0, -2.85)))
+    for i in 0..n { for k in 0..4u64 {
+        let a = roll(mut b) - 0.5
+        let c = roll(mut b) - 0.5
+        let e = roll(mut b)
+        let v = vel.add(r.y.mul((1.9 + 3.2 * thr) * (0.65 + 0.5 * e))).add(v3(a * 0.7, 0.0, c * 0.7))
+        throw_drop(mut b, top.add(v.sub(vel).mul(0.035 * k.to_f32())), v, (0.06 + 0.04 * thr) * (0.7 + 0.8 * e), 1.7 + 1.5 * e + 0.8 * thr, 2.0 + load)
+    } }
+}
+
+fn spray(mut b: [f32], m: [f32], dt: f32) {
+    // At speed the bow peels a sheet of water off each side.
+    let r = axes(b)
+    let sp = at3(b, B_VEL).dot(r.z)
+    if sp > 3.0 {
+        let n = (sp * 0.9).to_u64()
+        for i in 0..n {
+            let side = if i % 2 == 0 { 1.0f32 } else { -1.0f32 }
+            let a = roll(mut b)
+            let c = roll(mut b)
+            let e = roll(mut b)
+            let along = 3.9 - 3.0 * a
+            let t = along / 12.0 + 0.5
+            let p = at3(b, B_POS).add(r.out(v3(side * (hull_at(t, 0.55) + 0.05), 0.0, along)))
+            let h = surface(m, p.x, p.z).p.y
+            // Only where this part of the hull is cutting the surface.
+            if absf(h - p.y) < 0.75 {
+                let k = 0.35 + 0.65 * sp / 12.0
+                let v = r.x.mul(side * (1.2 + 2.8 * c) * k).add(v3(0.0, (0.8 + 2.6 * e * e) * k, 0.0)).add(r.z.mul(sp * 0.42))
+                throw_drop(mut b, v3(p.x, h + 0.05, p.z), v, 0.07 + 0.16 * c, 0.5 + 0.6 * e, 0.0)
+            }
+        }
+    }
+    let wx = cosf(m[W_DIR]) * m[W_WIND]
+    let wz = sinf(m[W_DIR]) * m[W_WIND]
+    // Wind tears water off crests that are folding over.
+    if m[W_WIND] > 9.0 {
+        let c = at3(b, B_POS)
+        for i in 0..90u64 {
+            let x = c.x + (roll(mut b) - 0.5) * 170.0
+            let z = c.z + (roll(mut b) - 0.5) * 170.0
+            if fold(m, x, z) < 0.60 {
+                let s = drift(m, x, z, true)
+                if s.p.y > 0.4 {
+                    let a = roll(mut b)
+                    let e = roll(mut b)
+                    throw_drop(mut b, v3(x + s.p.x * m[W_CHOP], s.p.y + 0.15, z + s.p.z * m[W_CHOP]), v3(s.v.x + wx * 0.35, 0.7 + 1.8 * e, s.v.z + wz * 0.35), 0.35 + 0.7 * a, 0.8 + 1.0 * e, 1.0)
+                }
+            }
+        }
+    }
+    let k = ease(0.9, dt)
+    let km = ease(2.4, dt)
+    for i in 0..DROP_N {
+        let o = DROPS + i * DROP_W
+        let age = b[o + 7]
+        if age <= 0.0 { continue }
+        if b[o + 9] > 1.5 {
+            // Smoke: soon carried by the wind, rising while it is hot, rolling as it spreads.
+            let t = age / b[o + 8]
+            let v = at3(b, o + 4)
+            let q = (i * 37).to_f32()
+            let g = ease(2.2, dt)
+            let nv = v3(v.x + (wx * 0.8 + 0.9 * sinf(q + age * 2.3) - v.x) * g, v.y + (1.5 * (1.0 - t) + 0.5 * sinf(q * 1.7 + age * 3.1) - v.y) * g, v.z + (wz * 0.8 + 0.9 * cosf(q * 1.3 + age * 2.0) - v.z) * g)
+            put3(mut b, o, at3(b, o).add(nv.mul(dt)))
+            put3(mut b, o + 4, nv)
+            b[o + 3] = b[o + 3] + dt * (0.50 * (1.0 - t) + 0.16) * (0.65 + 0.7 * unit((i * 29).to_u32()))
+            b[o + 7] = if age + dt > b[o + 8] { 0.0 } else { age + dt }
+            continue
+        }
+        let mist = b[o + 9] > 0.5
+        let v = at3(b, o + 4)
+        let d = if mist { km } else { k }
+        let nv = v3(v.x + (wx - v.x) * d, v.y - (if mist { 2.6 } else { G }) * dt - v.y * d, v.z + (wz - v.z) * d)
+        let p = at3(b, o).add(nv.mul(dt))
+        put3(mut b, o, p)
+        put3(mut b, o + 4, nv)
+        b[o + 3] = b[o + 3] * (1.0 + dt * (if mist { 1.1 } else { 1.3 }))
+        // Gone when its time is up, or when it falls back into the sea.
+        let sunk = nv.y < 0.0 && p.y + 0.15 < surface(m, p.x, p.z).p.y
+        b[o + 7] = if sunk || age + dt > b[o + 8] { 0.0 } else { age + dt }
+    }
+}
+
+/// A splash thrown up where something hit the water.
+@export("g_splash")
+pub fn g_splash(mut b: [f32], x: f32, y: f32, z: f32) {
+    for i in 0..220u64 {
+        let a = TAU * roll(mut b)
+        let q = roll(mut b)
+        let e = roll(mut b)
+        let v = v3(cosf(a) * (0.6 + 2.2 * q), 3.2 + 5.2 * e * (1.0 - 0.5 * q), sinf(a) * (0.6 + 2.2 * q))
+        throw_drop(mut b, v3(x + cosf(a) * 0.5, y + 0.1, z + sinf(a) * 0.5), v, 0.04 + 0.13 * q * q, 1.0 + 0.8 * e, 0.0)
+    }
+}
+
+/// Packs live drops for drawing: x y z size, how solid, a random number, then velocity.
+@export("g_drops")
+pub fn g_drops(b: [f32], mut out: [f32]) -> u32 {
+    let n = 0u64
+    for i in 0..DROP_N {
+        let o = DROPS + i * DROP_W
+        if b[o + 7] > 0.0 && n * 9 + 9 <= out.len() {
+            for q in 0..4u64 { out[n * 9 + q] = b[o + q] }
+            for q in 0..3u64 { out[n * 9 + 6 + q] = b[o + 4 + q] }
+            let t = b[o + 7] / b[o + 8]
+            // Negative marks mist.
+            out[n * 9 + 4] = smooth(0.0, 0.06, t) * (1.0 - t) * (if b[o + 9] > 0.5 { -0.30 } else { 0.95 })
+            out[n * 9 + 5] = unit((i * 13).to_u32())
+            // Two and up marks smoke: how black in ninths, then the random number.
+            if b[o + 9] > 1.5 {
+                let load = minf(b[o + 9] - 2.0, 0.999)
+                let u = 1.0 - t
+                out[n * 9 + 4] = smooth(0.0, 0.004, t) * u * sqrtf(u) * (0.26 + 0.42 * load)
+                out[n * 9 + 5] = 2.0 + std.f32.floor(load * 9.0) + 0.98 * out[n * 9 + 5]
+            }
+            n += 1
+        }
+    }
+    n.to_u32()
+}

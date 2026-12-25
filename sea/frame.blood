@@ -1,0 +1,125 @@
+namespace sea
+
+// Everything one picture needs, packed for the shaders: camera, sun, weather, boat.
+pub const F_SIZE: u32 = 104u32
+@export("g_frame_size")
+pub fn g_frame_size() -> u32 { F_SIZE }
+
+/// How much sunlight survives the air, for a sun at this height.
+fn sunlight(y: f32) -> V3 {
+    let d = v3(0.0, 0.0, 0.0)
+    let ds = 1.6f32
+    let r0 = 6360.05f32
+    for i in 0..90u32 {
+        let s = (i.to_f32() + 0.5) * ds * (1.0 + i.to_f32() * 0.03)
+        let step = ds * (1.0 + (2.0 * i.to_f32() + 1.0) * 0.03)
+        let r = sqrtf(r0 * r0 + s * s + 2.0 * r0 * s * y)
+        let h = r - 6360.0
+        if h > 100.0 { break }
+        if h < -0.5 { return v3(0.0, 0.0, 0.0) }
+        let a = std.f32.exp(-h / 8.0)
+        let b = std.f32.exp(-h / 1.2)
+        let o = maxf(0.0, 1.0 - absf(h - 25.0) / 15.0)
+        d = d.add(v3(0.005802 * a + 0.00444 * b + 0.00065 * o, 0.013558 * a + 0.00444 * b + 0.001881 * o, 0.0331 * a + 0.00444 * b + 0.000085 * o).mul(step))
+    }
+    v3(std.f32.exp(-d.x), std.f32.exp(-d.y), std.f32.exp(-d.z))
+}
+fn put4(mut u: [f32], i: u64, p: V3, w: f32) {
+    u[i * 4] = p.x
+    u[i * 4 + 1] = p.y
+    u[i * 4 + 2] = p.z
+    u[i * 4 + 3] = w
+}
+/// Multiplies projection by view into slot i, column by column.
+fn put_vp(mut u: [f32], i: u64, x: V3, y: V3, z: V3, p: V3, a: V3, b: V3) {
+    // Rows of the view are x, y, -z. a scales them, b shifts clip z and sets w.
+    let tx = -x.dot(p)
+    let ty = -y.dot(p)
+    let tz = -z.dot(p)
+    let cx: [f32; 4] = [x.x, x.y, x.z, tx]
+    let cy: [f32; 4] = [y.x, y.y, y.z, ty]
+    let cz: [f32; 4] = [z.x, z.y, z.z, tz]
+    for c in 0..4u64 {
+        let one = if c == 3 { 1.0f32 } else { 0.0f32 }
+        u[(i + c) * 4] = cx[c] * a.x
+        u[(i + c) * 4 + 1] = cy[c] * a.y
+        u[(i + c) * 4 + 2] = cz[c] * a.z + one * b.x
+        u[(i + c) * 4 + 3] = cz[c] * b.y + one * b.z
+    }
+}
+
+/// c: 0 yaw 1 pitch 2 distance 3 view 4 width 5 height 6 time 7 sun height (deg) 8 sun bearing
+/// 9 cloud 10 dt 11..18 layers 19 mist 20 wave height. s keeps the smoothed camera.
+@export("g_frame")
+pub fn g_frame(b: [f32], m: [f32], c: [f32], mut s: [f32], mut u: [f32]) {
+    let pos = at3(b, B_POS)
+    let r = axes(b)
+    let vel = at3(b, B_VEL)
+    let dt = c[10]
+    let first = s[15] == 0.0
+    let k = if first { 1.0f32 } else { ease(5.0, dt) }
+    let ky = if first { 1.0f32 } else { ease(1.6, dt) }
+    s[15] = 1.0
+    // Follow the boat, but ride over the sharpest heaves.
+    s[0] = s[0] + (pos.x - s[0]) * (if first { 1.0 } else { ease(12.0, dt) })
+    s[1] = s[1] + (pos.y - s[1]) * ky
+    s[2] = s[2] + (pos.z - s[2]) * (if first { 1.0 } else { ease(12.0, dt) })
+    s[3] = s[3] + (c[2] - s[3]) * k
+    let head = std.f32.atan2(r.z.x, r.z.z)
+    s[4] = if first { head } else { s[4] + wrap_angle(head - s[4]) * ease(1.1, dt) }
+    let chase = c[3] < 0.5
+    let yaw = c[0] + (if chase { s[4] } else { 0.0 })
+    let pitch = c[1]
+    let look = v3(s[0], s[1] + 1.4, s[2])
+    let back = v3(-sinf(yaw) * cosf(pitch), sinf(pitch), -cosf(yaw) * cosf(pitch))
+    let eye = look.mad(back, s[3])
+    // Never let the lens go under.
+    let floor = surface(m, eye.x, eye.z).p.y + 0.55
+    let lift = maxf(0.0, floor + 0.35 - eye.y)
+    s[5] = maxf(s[5] + (lift - s[5]) * (if first { 1.0 } else { ease(4.0, dt) }), floor - eye.y)
+    eye.y = eye.y + maxf(s[5], 0.0)
+    let fw = look.sub(eye).norm()
+    // A little of the boat's roll makes the camera feel aboard.
+    let rt = fw.cross(v3(0.0, 1.0, 0.0)).norm()
+    let up = rt.cross(fw)
+    let near = 0.35f32
+    let far = 60000.0f32
+    let f = 1.0 / std.f32.tan(0.5 * 0.92)
+    let asp = c[4] / c[5]
+    let zoom = if asp < 1.0 { asp } else { 1.0f32 }
+    put_vp(mut u, 0, rt, up, fw, eye, v3(f * zoom / asp, f * zoom, (far + near) / (far - near)), v3(-2.0 * far * near / (far - near), 1.0, 0.0))
+    put4(mut u, 4, eye, c[6])
+    put4(mut u, 5, rt.mul(asp / (f * zoom)), near)
+    put4(mut u, 6, up.mul(1.0 / (f * zoom)), far)
+    put4(mut u, 7, fw, dt)
+    let el = c[7] * PI / 180.0
+    let sun = v3(cosf(el) * sinf(c[8]), sinf(el), cosf(el) * cosf(c[8])).norm()
+    let light = sunlight(sun.y).mul(20.0 * smooth(-0.02, 0.02, sun.y))
+    put4(mut u, 8, sun, smooth(-0.03, 0.05, sun.y))
+    // The eye opens up as the light goes.
+    let ev = 0.33 + 0.62 * std.f32.exp(-maxf(sun.y + 0.02, 0.0) * 8.0)
+    put4(mut u, 9, light, ev)
+    put4(mut u, 10, v3(cosf(m[W_DIR]), sinf(m[W_DIR]), m[W_WIND]), c[9])
+    put4(mut u, 11, v3(c[4], c[5], 1.0 / c[4]), 1.0 / c[5])
+    put4(mut u, 12, v3(r.x.x, r.y.x, r.z.x), pos.x)
+    put4(mut u, 13, v3(r.x.y, r.y.y, r.z.y), pos.y)
+    put4(mut u, 14, v3(r.x.z, r.y.z, r.z.z), pos.z)
+    put4(mut u, 15, v3(m[W_CX], m[W_CZ], WAKE_LEN), vel.dot(r.z))
+    put4(mut u, 16, v3(tile_len(0), tile_len(1), tile_len(2)), m[W_CHOP])
+    put4(mut u, 17, v3(c[11], c[12], c[13]), c[14])
+    put4(mut u, 18, v3(c[15], c[16], c[17]), c[18])
+    // A light camera around the boat for its shadow.
+    let sx = sun.cross(v3(0.0, 1.0, 0.0)).norm()
+    let sy = sx.cross(sun)
+    let sz = sun.mul(-1.0)
+    put_vp(mut u, 19, sx, sy, sz, pos.add(v3(0.0, 1.0, 0.0)).mad(sun, -32.0), v3(1.0 / 13.0, 1.0 / 13.0, 1.0 / 45.0), v3(0.0, 0.0, 1.0))
+    let stern = pos.mad(r.z, -5.4)
+    let bow = pos.mad(r.z, 4.6)
+    put4(mut u, 23, v3(stern.x, stern.z, bow.x), bow.z)
+    // Grid cell near the camera, larger when it is high up.
+    let hi = maxf(eye.y - pos.y, 1.0)
+    let cell = 0.14f32
+    for q in 0..8u32 { if hi > cell * 75.0 { cell *= 2.0 } }
+    put4(mut u, 24, v3(b[B_THR], cell, r.z.x), r.z.z)
+    put4(mut u, 25, v3(b[B_WET], b[B_SLAM], c[19]), c[20])
+}

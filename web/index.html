@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Swell</title>
+<meta name="description" content="A simulated sea you can steer a boat through, written in Blood.">
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:#0b1a20;color:#f3f1ea;font:15px/1.4 "Avenir Next",Avenir,"Segoe UI",system-ui,sans-serif;overflow:hidden;-webkit-user-select:none;user-select:none}
+canvas{position:fixed;inset:0;width:100%;height:100%;touch-action:none;outline:none;cursor:grab}canvas:active{cursor:grabbing}
+button,input{font:inherit;color:inherit}button{cursor:pointer}
+:focus-visible{outline:2px solid #ffb27a;outline-offset:2px}
+#load{position:fixed;inset:0;display:grid;place-content:center;text-align:center;background:#0b1a20;transition:opacity .8s;z-index:5}
+#load p{margin:0;font-size:18px}#load.gone{opacity:0;pointer-events:none}
+.panel{position:fixed;background:rgba(9,24,30,.78);border-radius:10px}
+#sea{left:20px;bottom:20px;width:292px;padding:16px 18px 14px}
+#now{margin:0 0 12px;font-size:21px;font-weight:600;line-height:1.2}
+#now small{display:block;font-size:14px;font-weight:400;opacity:.82;margin-top:4px;font-variant-numeric:tabular-nums}
+label.row{display:grid;grid-template-columns:62px 1fr 62px;align-items:center;gap:10px;height:30px}
+label.row output{text-align:right;font-variant-numeric:tabular-nums}
+input[type=range]{appearance:none;width:100%;height:22px;background:none;margin:0}
+input[type=range]::-webkit-slider-runnable-track{height:3px;border-radius:2px;background:#6f8a8f}
+input[type=range]::-moz-range-track{height:3px;border-radius:2px;background:#6f8a8f}
+input[type=range]::-webkit-slider-thumb{appearance:none;width:18px;height:18px;margin-top:-7.5px;border-radius:50%;background:#f36b21}
+input[type=range]::-moz-range-thumb{width:18px;height:18px;border:0;border-radius:50%;background:#f36b21}
+#layers{right:20px;top:20px;width:214px;overflow:hidden}
+#layers>button{width:100%;padding:12px 16px;background:none;border:0;text-align:left;font-weight:600}
+#list{padding:0 8px 8px}#list[hidden]{display:none}
+#list button{display:flex;justify-content:space-between;width:100%;padding:7px 8px;border:0;border-radius:6px;background:none;text-align:left}
+#list button:hover{background:rgba(255,255,255,.08)}#list button[aria-pressed=false]{opacity:.62}
+#list span{color:#ffb27a}#list [aria-pressed=false] span{color:inherit}
+#view{right:20px;bottom:20px;display:flex;padding:4px}
+#view button{border:0;background:none;padding:9px 14px;border-radius:7px}#view button[aria-pressed=true]{background:#f3f1ea;color:#10242b}
+#help{position:fixed;left:20px;top:20px;margin:0;max-width:330px;text-shadow:0 1px 3px rgba(0,0,0,.6);transition:opacity 1s}#help b{display:block;font-size:30px;line-height:1.1;margin-bottom:6px}#help.gone{opacity:0}
+#pads{display:none}
+@media (pointer:coarse){#pads{display:flex;position:fixed;left:50%;transform:translateX(-50%);bottom:246px;gap:10px}#pads button{width:62px;height:56px;border:0;border-radius:12px;background:rgba(9,24,30,.7);font-size:22px}}
+@media (max-width:700px){#sea{right:12px;left:12px;bottom:12px;width:auto}#view{bottom:auto;top:66px;right:12px}#layers{top:12px;right:12px;width:180px}#help{left:14px;right:14px;top:126px;max-width:none;font-size:14px}#help b{display:none}#pads{bottom:266px}}
+body.bare .panel,body.bare #help,body.bare #pads{display:none!important}
+@media (prefers-reduced-motion:reduce){#load,#help{transition:none}}
+</style>
+</head>
+<body>
+<canvas id="c" tabindex="0" aria-label="The sea. Arrow keys steer the boat, drag to look around, scroll to zoom, click the water to splash."></canvas>
+<p id="help"><b>Swell</b>Arrow keys or WASD drive the boat. Drag to look, scroll to zoom, click the water to splash. H hides the controls, M mutes.</p>
+<section id="sea" class="panel" aria-label="Weather">
+  <h1 id="now">Loading</h1>
+  <label class="row">Wind<input id="wind" type="range" min="1" max="28" step="0.5" value="12"><output></output></label>
+  <label class="row">Swell<input id="swell" type="range" min="0" max="6" step="0.1" value="1.6"><output></output></label>
+  <label class="row">Cloud<input id="cloud" type="range" min="0" max="1" step="0.01" value="0.42"><output></output></label>
+  <label class="row">Mist<input id="mist" type="range" min="0" max="1" step="0.01" value="0.3"><output></output></label>
+  <label class="row">Sun<input id="sun" type="range" min="-3" max="70" step="0.5" value="11"><output></output></label>
+</section>
+<section id="layers" class="panel" aria-label="Layers"><button aria-expanded="false" aria-controls="list">Layers</button><div id="list" hidden></div></section>
+<div id="view" class="panel" role="group" aria-label="Camera"><button aria-pressed="true">Chase</button><button aria-pressed="false">Waterline</button><button aria-pressed="false">Aerial</button></div>
+<div id="pads" aria-label="Boat controls"><button data-k="ArrowLeft" aria-label="Left">◀</button><button data-k="ArrowUp" aria-label="Ahead">▲</button><button data-k="ArrowDown" aria-label="Astern">▼</button><button data-k="ArrowRight" aria-label="Right">▶</button></div>
+<div id="load"><p id="status" role="status">Loading the sea</p></div>
+<script type="module" src="main.js"></script>
+</body>
+</html>

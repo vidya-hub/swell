@@ -1,0 +1,9 @@
+// Clean at every setting, and different enough to hear. Pass a folder to also write WAV files.
+import fs from 'node:fs'; import { load, ok, done } from './lib.mjs';
+const s = load(), e = s.e, R = 48000, B = 128, dir = process.argv[2], n = e.g_sound_size() >>> 0, a = s.al(n), p = s.al(8), l = s.al(B), r = s.al(B);
+const run = (name, sec, set) => { s.f(a, n).fill(0); const out = new Float32Array(sec * R * 2); let pk = 0, sq = 0, dc = 0, bad = 0, c = 0; for (let b = 0; b < sec * R / B; b++) { s.f(p, 8).set(set(b * B / R)); e.g_sound(a, n, p, 8, l, B, r, B, R); const x = s.f(l, B), y = s.f(r, B); for (let i = 0; i < B; i++) { if (!Number.isFinite(x[i])) bad++; pk = Math.max(pk, Math.abs(x[i]), Math.abs(y[i])); sq += x[i] ** 2; dc += x[i]; out[c++] = x[i]; out[c++] = y[i]; } }
+  const db = 10 * Math.log10(sq / (c / 2)); if (dir) { const h = Buffer.alloc(44), d = Buffer.alloc(c * 2); for (let i = 0; i < c; i++) d.writeInt16LE(Math.round(out[i] * 32000), i * 2); h.write('RIFF'); h.writeUInt32LE(36 + d.length, 4); h.write('WAVEfmt ', 8); h.writeUInt32LE(16, 16); h.writeUInt16LE(1, 20); h.writeUInt16LE(2, 22); h.writeUInt32LE(R, 24); h.writeUInt32LE(R * 4, 28); h.writeUInt16LE(4, 32); h.writeUInt16LE(16, 34); h.write('data', 36); h.writeUInt32LE(d.length, 40); fs.writeFileSync(`${dir}/${name}.wav`, Buffer.concat([h, d])); }
+  ok(name.padEnd(9), !bad && pk < 0.98 && Math.abs(dc / (c / 2)) < 0.02, `level ${db.toFixed(1)} dB, peak ${pk.toFixed(2)}`); return db; };
+const calm = run('calm', 8, () => [2, 0, 0, 0, 1, 0.4, 1]), cruise = run('cruise', 8, (t) => [9, Math.min(1, t), Math.min(12, t * 3), 0, 1, 2, 1]), gale = run('gale', 10, (t) => [24, 0.8, 8, t % 2.5 < 0.1 ? 4 : 0, 1, 7, 1]);
+ok('a gale is louder than a calm', gale > calm + 8, `${(gale - calm).toFixed(1)} dB`); ok('muting is silent', run('muted', 2, () => [24, 1, 12, 0, 1, 7, 0]) < -60);
+done();

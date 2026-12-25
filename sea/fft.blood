@@ -1,0 +1,118 @@
+namespace sea
+
+// A 256 x 256 complex Fourier transform. Rows are treated as whole vectors, so
+// every butterfly runs on four columns at once and no shuffling is needed.
+pub const N: u64 = 256
+pub const NN: u64 = 65536
+
+/// Fills 256 cosines, then 256 sines.
+pub fn twiddles(mut m: [f32], at: u64) {
+    for i in 0..N {
+        let a = TAU * i.to_f32() / 256.0
+        m[at + i] = cosf(a)
+        m[at + N + i] = sinf(a)
+    }
+}
+
+/// One radix-4 Stockham pass over the rows. sg is +1 for the inverse transform.
+fn pass4(mut m: [f32], tw: u64, xr: u64, xi: u64, yr: u64, yi: u64, n: u64, s: u64, sg: f32, half: u64) {
+    let q = n / 4
+    let vs = std.simd.f32x4.splat(sg)
+    for p in 0..q {
+        let i1 = p * s
+        let i2 = (2 * p * s) % N
+        let i3 = (3 * p * s) % N
+        let w1r = std.simd.f32x4.splat(m[tw + i1])
+        let w1i = std.simd.f32x4.splat(m[tw + N + i1] * sg)
+        let w2r = std.simd.f32x4.splat(m[tw + i2])
+        let w2i = std.simd.f32x4.splat(m[tw + N + i2] * sg)
+        let w3r = std.simd.f32x4.splat(m[tw + i3])
+        let w3i = std.simd.f32x4.splat(m[tw + N + i3] * sg)
+        for r in 0..s {
+            let a0 = (r + s * p) * N
+            let a1 = a0 + s * q * N
+            let a2 = a1 + s * q * N
+            let a3 = a2 + s * q * N
+            let b0 = (r + s * 4 * p) * N
+            let b1 = b0 + s * N
+            let b2 = b1 + s * N
+            let b3 = b2 + s * N
+            for j in 0..(2 * half) {
+                // Only the outer columns when the middle ones are known to be zero.
+                let c = (if j < half { j } else { 64 - 2 * half + j }) * 4
+                let ar = std.simd.f32x4.load_slice(m, xr + a0 + c)
+                let ai = std.simd.f32x4.load_slice(m, xi + a0 + c)
+                let br = std.simd.f32x4.load_slice(m, xr + a1 + c)
+                let bi = std.simd.f32x4.load_slice(m, xi + a1 + c)
+                let cr = std.simd.f32x4.load_slice(m, xr + a2 + c)
+                let ci = std.simd.f32x4.load_slice(m, xi + a2 + c)
+                let dr = std.simd.f32x4.load_slice(m, xr + a3 + c)
+                let di = std.simd.f32x4.load_slice(m, xi + a3 + c)
+                let pr = ar + cr
+                let pi = ai + ci
+                let mr = ar - cr
+                let mi = ai - ci
+                let qr = br + dr
+                let qi = bi + di
+                // i (b - d), signed by direction
+                let jr = (di - bi) * vs
+                let ji = (br - dr) * vs
+                std.simd.f32x4.store_slice(pr + qr, mut m, yr + b0 + c)
+                std.simd.f32x4.store_slice(pi + qi, mut m, yi + b0 + c)
+                let ur = mr + jr
+                let ui = mi + ji
+                std.simd.f32x4.store_slice(ur * w1r - ui * w1i, mut m, yr + b1 + c)
+                std.simd.f32x4.store_slice(ur * w1i + ui * w1r, mut m, yi + b1 + c)
+                let vr = pr - qr
+                let vi = pi - qi
+                std.simd.f32x4.store_slice(vr * w2r - vi * w2i, mut m, yr + b2 + c)
+                std.simd.f32x4.store_slice(vr * w2i + vi * w2r, mut m, yi + b2 + c)
+                let tr = mr - jr
+                let ti = mi - ji
+                std.simd.f32x4.store_slice(tr * w3r - ti * w3i, mut m, yr + b3 + c)
+                std.simd.f32x4.store_slice(tr * w3i + ti * w3r, mut m, yi + b3 + c)
+            }
+        }
+    }
+}
+
+fn rows(mut m: [f32], tw: u64, ar: u64, ai: u64, br: u64, bi: u64, sg: f32, half: u64) {
+    pass4(mut m, tw, ar, ai, br, bi, 256, 1, sg, half)
+    pass4(mut m, tw, br, bi, ar, ai, 64, 4, sg, half)
+    pass4(mut m, tw, ar, ai, br, bi, 16, 16, sg, half)
+    pass4(mut m, tw, br, bi, ar, ai, 4, 64, sg, half)
+}
+
+fn transpose(mut m: [f32], a: u64, b: u64) {
+    for by in 0..32u64 { for bx in 0..32u64 {
+        for y in 0..8u64 {
+            let o = a + (by * 8 + y) * N + bx * 8
+            let d = b + bx * 8 * N + by * 8 + y
+            for x in 0..8u64 { m[d + x * N] = m[o + x] }
+        }
+    } }
+}
+
+/// Transforms A into B and uses A as scratch. The result is transposed: a value
+/// at (row r, column c) going in belongs to (row c, column r) coming out.
+/// half: how many groups of four columns at each side hold data, 32 for all.
+pub fn fft2(mut m: [f32], tw: u64, ar: u64, ai: u64, br: u64, bi: u64, sg: f32, half: u64) {
+    rows(mut m, tw, ar, ai, br, bi, sg, half)
+    transpose(mut m, ar, br)
+    transpose(mut m, ai, bi)
+    rows(mut m, tw, br, bi, ar, ai, sg, 32)
+}
+
+/// Sine and cosine of a phase in turns, for phases between 0 and 1.
+@derive(Copy)
+pub struct SC { s: simd<f32, 4>, c: simd<f32, 4> }
+@inline(always)
+pub fn sincos4(turns: simd<f32, 4>) -> SC {
+    let x = (turns - std.simd.f32x4.splat(0.5)) * std.simd.f32x4.splat(3.14159265)
+    let z = x * x
+    let k = std.simd.f32x4.splat(1.0)
+    let s = x * (k + z * (std.simd.f32x4.splat(-0.16666667) + z * (std.simd.f32x4.splat(0.0083333333) + z * (std.simd.f32x4.splat(-0.0001984127) + z * std.simd.f32x4.splat(0.0000027557)))))
+    let c = k + z * (std.simd.f32x4.splat(-0.5) + z * (std.simd.f32x4.splat(0.041666667) + z * (std.simd.f32x4.splat(-0.0013888889) + z * (std.simd.f32x4.splat(0.0000248016) + z * std.simd.f32x4.splat(-0.00000027557)))))
+    // Double the angle, and undo the half-turn shift.
+    SC { s: std.simd.f32x4.splat(-2.0) * s * c, c: s * s - c * c }
+}

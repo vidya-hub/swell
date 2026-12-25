@@ -1,0 +1,61 @@
+namespace sea
+
+@derive(Copy)
+pub struct V3 { x: f32, y: f32, z: f32 }
+
+pub fn v3(x: f32, y: f32, z: f32) -> V3 { V3 { x: x, y: y, z: z } }
+pub fn V3.add(a: V3, b: V3) -> V3 { v3(a.x + b.x, a.y + b.y, a.z + b.z) }
+pub fn V3.sub(a: V3, b: V3) -> V3 { v3(a.x - b.x, a.y - b.y, a.z - b.z) }
+pub fn V3.mul(a: V3, s: f32) -> V3 { v3(a.x * s, a.y * s, a.z * s) }
+pub fn V3.mad(a: V3, b: V3, s: f32) -> V3 { v3(a.x + b.x * s, a.y + b.y * s, a.z + b.z * s) }
+pub fn V3.dot(a: V3, b: V3) -> f32 { a.x * b.x + a.y * b.y + a.z * b.z }
+pub fn V3.cross(a: V3, b: V3) -> V3 { v3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x) }
+pub fn V3.len(a: V3) -> f32 { std.f32.sqrt(a.dot(a)) }
+pub fn V3.norm(a: V3) -> V3 {
+    let l = a.len()
+    if l < 0.0000001f32 { v3(0.0, 1.0, 0.0) } else { a.mul(1.0f32 / l) }
+}
+pub fn V3.mix(a: V3, b: V3, t: f32) -> V3 { a.mad(b.sub(a), t) }
+
+pub const PI: f32 = 3.14159265f32
+pub const TAU: f32 = 6.2831853f32
+
+pub fn sinf(x: f32) -> f32 { std.f32.sin(x) }
+pub fn cosf(x: f32) -> f32 { std.f32.cos(x) }
+pub fn sqrtf(x: f32) -> f32 { std.f32.sqrt(x) }
+pub fn absf(x: f32) -> f32 { if x < 0.0 { -x } else { x } }
+pub fn minf(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+pub fn maxf(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+pub fn clampf(x: f32, a: f32, b: f32) -> f32 { if x < a { a } else if x > b { b } else { x } }
+pub fn mixf(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+pub fn signf(x: f32) -> f32 { if x < 0.0 { -1.0f32 } else { 1.0f32 } }
+pub fn smooth(a: f32, b: f32, x: f32) -> f32 {
+    let t = clampf((x - a) / (b - a), 0.0, 1.0)
+    t * t * (3.0f32 - 2.0f32 * t)
+}
+/// Frame-rate independent approach factor.
+pub fn ease(rate: f32, dt: f32) -> f32 { 1.0f32 - std.f32.exp(-rate * dt) }
+pub fn wrap_angle(a: f32) -> f32 { a - TAU * std.f32.floor((a + PI) / TAU) }
+pub fn hermite(a: f32, b: f32, c: f32, d: f32, t: f32) -> f32 {
+    b + 0.5f32 * t * (c - a + t * (2.0f32 * a - 5.0f32 * b + 4.0f32 * c - d + t * (3.0f32 * (b - c) + d - a)))
+}
+
+@overflow(wrap)
+pub fn hash(x: u32) -> u32 {
+    let h = x * 747796405u32 + 2891336453u32
+    let w = ((h >> ((h >> 28u32) + 4u32)) ^ h) * 277803737u32
+    (w >> 22u32) ^ w
+}
+pub fn unit_of(h: u32) -> f32 { (h >> 8u32).to_f32() / 16777216.0f32 }
+
+pub struct Rng { s: u32 }
+pub fn Rng.next(mut r: Rng) -> f32 {
+    r.s = hash(r.s)
+    unit_of(r.s)
+}
+pub fn Rng.span(mut r: Rng, a: f32, b: f32) -> f32 { a + (b - a) * r.next() }
+
+@overflow(wrap)
+fn lattice(x: i32, z: i32, seed: u32) -> f32 {
+    unit_of(hash(x.to_u32() * 73856093u32 ^ z.to_u32() * 19349663u32 ^ seed))
+}

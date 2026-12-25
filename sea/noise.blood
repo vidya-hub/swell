@@ -1,0 +1,180 @@
+namespace sea
+
+fn wrapi(x: i32, n: i32) -> i32 { ((x % n) + n) % n }
+fn cell2(x: i32, z: i32, n: i32, seed: u32) -> u32 { (wrapi(x, n) * 317 + wrapi(z, n) * 4099).to_u32() + seed * 65537u32 }
+fn cell3(x: i32, y: i32, z: i32, n: i32, seed: u32) -> u32 { (wrapi(x, n) * 317 + wrapi(y, n) * 4099 + wrapi(z, n) * 52361).to_u32() + seed * 65537u32 }
+fn fade(t: f32) -> f32 { t * t * t * (t * (t * 6.0 - 15.0) + 10.0) }
+
+fn value2(x: f32, z: f32, n: i32, seed: u32) -> f32 {
+    let ix = std.f32.floor(x).to_i32()
+    let iz = std.f32.floor(z).to_i32()
+    let fx = fade(x - ix.to_f32())
+    let fz = fade(z - iz.to_f32())
+    mixf(mixf(unit(cell2(ix, iz, n, seed)), unit(cell2(ix + 1, iz, n, seed)), fx),
+         mixf(unit(cell2(ix, iz + 1, n, seed)), unit(cell2(ix + 1, iz + 1, n, seed)), fx), fz)
+}
+fn value3(x: f32, y: f32, z: f32, n: i32, seed: u32) -> f32 {
+    let ix = std.f32.floor(x).to_i32()
+    let iy = std.f32.floor(y).to_i32()
+    let iz = std.f32.floor(z).to_i32()
+    let fx = fade(x - ix.to_f32())
+    let fy = fade(y - iy.to_f32())
+    let fz = fade(z - iz.to_f32())
+    let a = mixf(unit(cell3(ix, iy, iz, n, seed)), unit(cell3(ix + 1, iy, iz, n, seed)), fx)
+    let b = mixf(unit(cell3(ix, iy + 1, iz, n, seed)), unit(cell3(ix + 1, iy + 1, iz, n, seed)), fx)
+    let c = mixf(unit(cell3(ix, iy, iz + 1, n, seed)), unit(cell3(ix + 1, iy, iz + 1, n, seed)), fx)
+    let d = mixf(unit(cell3(ix, iy + 1, iz + 1, n, seed)), unit(cell3(ix + 1, iy + 1, iz + 1, n, seed)), fx)
+    mixf(mixf(a, b, fy), mixf(c, d, fy), fz)
+}
+@derive(Copy)
+struct Two { a: f32, b: f32 }
+/// Distances to the nearest and second nearest of scattered points.
+fn points2(x: f32, z: f32, n: i32, seed: u32) -> Two {
+    let ix = std.f32.floor(x).to_i32()
+    let iz = std.f32.floor(z).to_i32()
+    let a = 9.0f32
+    let b = 9.0f32
+    for j in 0..3i32 { for i in 0..3i32 {
+        let cx = ix + i - 1
+        let cz = iz + j - 1
+        let dx = cx.to_f32() + unit(cell2(cx, cz, n, seed)) - x
+        let dz = cz.to_f32() + unit(cell2(cx, cz, n, seed + 7u32)) - z
+        let d = dx * dx + dz * dz
+        if d < a { b = a; a = d } else if d < b { b = d }
+    } }
+    Two { a: sqrtf(a), b: sqrtf(b) }
+}
+fn points3(x: f32, y: f32, z: f32, n: i32, seed: u32) -> f32 {
+    let ix = std.f32.floor(x).to_i32()
+    let iy = std.f32.floor(y).to_i32()
+    let iz = std.f32.floor(z).to_i32()
+    let a = 9.0f32
+    for k in 0..3i32 { for j in 0..3i32 { for i in 0..3i32 {
+        let cx = ix + i - 1
+        let cy = iy + j - 1
+        let cz = iz + k - 1
+        let h = cell3(cx, cy, cz, n, seed)
+        let dx = cx.to_f32() + unit(h) - x
+        let dy = cy.to_f32() + unit(h + 50000017u32) - y
+        let dz = cz.to_f32() + unit(h + 90000049u32) - z
+        a = minf(a, dx * dx + dy * dy + dz * dz)
+    } } }
+    minf(sqrtf(a), 1.0)
+}
+fn byte(x: f32) -> u8 { (clampf(x, 0.0, 1.0) * 255.0).to_u8() }
+
+/// Foam for a repeating square: torn lace, fine bubbles, soft clumps, grain.
+@export("g_foam_tex")
+pub fn g_foam_tex(mut o: [u8], size: u32) {
+    let s = size.to_f32()
+    for j in 0..size { for i in 0..size {
+        let x = i.to_f32() / s
+        let z = j.to_f32() / s
+        let wx = (value2(x * 8.0, z * 8.0, 8, 3u32) - 0.5) * 0.09 + (value2(x * 24.0, z * 24.0, 24, 4u32) - 0.5) * 0.03
+        let wz = (value2(x * 8.0, z * 8.0, 8, 5u32) - 0.5) * 0.09 + (value2(x * 24.0, z * 24.0, 24, 6u32) - 0.5) * 0.03
+        let a = points2((x + wx) * 7.0, (z + wz) * 7.0, 7, 11u32)
+        let b = points2((x + wz) * 17.0, (z + wx) * 17.0, 17, 12u32)
+        let c = points2((x - wx) * 41.0, (z + wz) * 41.0, 41, 13u32)
+        let lace = maxf(1.0 - 2.6 * (a.b - a.a), maxf(0.85 - 2.3 * (b.b - b.a), 0.62 - 1.6 * (c.b - c.a)))
+        let p = points2(x * 90.0, z * 90.0, 90, 14u32)
+        let q = points2(x * 47.0, z * 47.0, 47, 15u32)
+        let k = 0.5 * value2(x * 5.0, z * 5.0, 5, 16u32) + 0.3 * value2(x * 11.0, z * 11.0, 11, 17u32) + 0.2 * value2(x * 29.0, z * 29.0, 29, 18u32)
+        let at = (j.to_u64() * size.to_u64() + i.to_u64()) * 4
+        o[at] = byte(lace)
+        o[at + 1] = byte(1.0 - 0.6 * p.a - 0.6 * q.a)
+        o[at + 2] = byte(k)
+        o[at + 3] = byte(unit(i * 7919u32 + j * 104729u32))
+    } }
+}
+/// Cloud noise for a repeating cube: billows, then fine detail.
+@export("g_cloud_tex")
+pub fn g_cloud_tex(mut o: [u8], size: u32) {
+    let s = size.to_f32()
+    let at = 0u64
+    for k in 0..size { for j in 0..size { for i in 0..size {
+        let x = i.to_f32() / s
+        let y = j.to_f32() / s
+        let z = k.to_f32() / s
+        let v = 0.55 * value3(x * 4.0, y * 4.0, z * 4.0, 4, 21u32) + 0.3 * value3(x * 8.0, y * 8.0, z * 8.0, 8, 22u32) + 0.15 * value3(x * 16.0, y * 16.0, z * 16.0, 16, 23u32)
+        let w = 0.65 * (1.0 - points3(x * 4.0, y * 4.0, z * 4.0, 4, 24u32)) + 0.35 * (1.0 - points3(x * 9.0, y * 9.0, z * 9.0, 9, 25u32))
+        let d = 0.6 * (1.0 - points3(x * 8.0, y * 8.0, z * 8.0, 8, 26u32)) + 0.4 * (1.0 - points3(x * 16.0, y * 16.0, z * 16.0, 16, 27u32))
+        o[at] = byte((v - 0.2) * 0.9 + w * 0.45)
+        o[at + 1] = byte(d)
+        at += 2
+    } } }
+}
+
+/// Noise that repeats, with its own count along each axis, for long thin grain.
+fn grain2(x: f32, z: f32, nx: i32, nz: i32, seed: u32) -> f32 {
+    let px = x * nx.to_f32()
+    let pz = z * nz.to_f32()
+    let ix = std.f32.floor(px).to_i32()
+    let iz = std.f32.floor(pz).to_i32()
+    let fx = fade(px - ix.to_f32())
+    let fz = fade(pz - iz.to_f32())
+    let a = wrapi(ix, nx) * 317 
+    let b = wrapi(ix + 1, nx) * 317
+    let c = wrapi(iz, nz) * 4099
+    let d = wrapi(iz + 1, nz) * 4099
+    let k = seed * 65537u32
+    mixf(mixf(unit((a + c).to_u32() + k), unit((b + c).to_u32() + k), fx),
+         mixf(unit((a + d).to_u32() + k), unit((b + d).to_u32() + k), fx), fz)
+}
+/// The boat's materials, three layers of four channels. Along the grain is x.
+/// Wood: tone, pores, cracks, height. Paint: chips, crazing, drips, blotches. Rust: tone, pits, scale, height.
+@export("g_mat_tex")
+pub fn g_mat_tex(mut o: [u8], size: u32) {
+    let s = size.to_f32()
+    let nn = size.to_u64() * size.to_u64() * 4
+    let knots: [f32; 12] = [0.22, 0.16, 0.55, 0.61, 0.52, 0.8, 0.83, 0.86, 0.45, 0.38, 0.30, 0.35]
+    for j in 0..size { for i in 0..size {
+        let x = i.to_f32() / s
+        let z = j.to_f32() / s
+        let at = (j.to_u64() * size.to_u64() + i.to_u64()) * 4
+        // Growth rings: long wavering lines that part around knots.
+        let bend = 0.0f32
+        let knot = 0.0f32
+        for k in 0..4u64 {
+            let dx = x - knots[k * 3]
+            let dz = z - knots[k * 3 + 1]
+            let ux = (dx - std.f32.floor(dx + 0.5)) * 9.0
+            let uz = (dz - std.f32.floor(dz + 0.5)) * 15.0
+            let d = ux * ux + uz * uz
+            let e = std.f32.exp(-d * 1.3) * knots[k * 3 + 2]
+            bend += e * 2.6
+            knot = maxf(knot, std.f32.exp(-d * 16.0) * knots[k * 3 + 2] * 1.3)
+        }
+        let wob = 1.7 * grain2(x, z, 3, 5, 31u32) + 0.5 * grain2(x, z, 7, 17, 32u32)
+        let ring = z * 17.0 + wob + bend
+        let f = ring - std.f32.floor(ring)
+        let late = f * f * f * smooth(1.0, 0.90, f)
+        let fib = 0.6 * grain2(x, z, 9, 211, 33u32) + 0.4 * grain2(x, z, 21, 256, 34u32)
+        let broad = grain2(x, z, 2, 9, 35u32)
+        let pore = smooth(0.66, 0.86, grain2(x, z, 26, 190, 36u32))
+        let split = grain2(x, z, 4, 61, 37u32)
+        let crack = smooth(0.84, 0.95, split) * smooth(0.35, 0.65, grain2(x, z, 6, 7, 38u32))
+        let tone = 0.62 + 0.30 * (fib - 0.5) + 0.30 * (broad - 0.5) - 0.42 * late - 0.55 * knot - 0.12 * pore
+        o[at] = byte(tone)
+        o[at + 1] = byte(pore * 0.8 + knot * 0.5)
+        o[at + 2] = byte(crack)
+        o[at + 3] = byte(0.55 + 0.30 * (fib - 0.5) + 0.22 * late - 0.25 * pore - 0.5 * crack)
+        // Paint. Chips follow the grain. Crazing is the gap between shrinking plates.
+        let chip = 0.38 * grain2(x, z, 5, 9, 41u32) + 0.27 * grain2(x, z, 13, 27, 42u32) + 0.20 * grain2(x, z, 31, 83, 43u32) + 0.15 * grain2(x, z, 90, 190, 44u32)
+        let q = points2(x * 26.0 + 0.5 * grain2(x, z, 26, 26, 45u32), z * 26.0, 26, 46u32)
+        let drip = grain2(x, z, 71, 3, 47u32) * 0.65 + grain2(x, z, 171, 5, 48u32) * 0.35
+        let blot = 0.5 * grain2(x, z, 4, 4, 49u32) + 0.3 * grain2(x, z, 11, 11, 50u32) + 0.2 * grain2(x, z, 37, 37, 51u32)
+        let p = at + nn
+        o[p] = byte(chip)
+        o[p + 1] = byte(1.0 - 9.0 * (q.b - q.a))
+        o[p + 2] = byte(drip)
+        o[p + 3] = byte(blot)
+        let r1 = 0.45 * grain2(x, z, 6, 6, 61u32) + 0.30 * grain2(x, z, 19, 19, 62u32) + 0.25 * grain2(x, z, 67, 67, 63u32)
+        let pit = points2(x * 44.0, z * 44.0, 44, 64u32)
+        let scale = smooth(0.52, 0.60, 0.6 * grain2(x, z, 9, 9, 65u32) + 0.4 * grain2(x, z, 33, 33, 66u32))
+        let r = at + nn * 2
+        o[r] = byte(r1)
+        o[r + 1] = byte(1.0 - 2.4 * pit.a)
+        o[r + 2] = byte(scale)
+        o[r + 3] = byte(0.45 + 0.30 * scale + 0.35 * (r1 - 0.5) - 0.25 * maxf(0.0, 1.0 - 2.4 * pit.a))
+    } }
+}
