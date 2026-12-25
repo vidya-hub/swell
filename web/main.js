@@ -160,7 +160,22 @@ $('layers').firstElementChild.onclick = (ev) => { const o = $('list').hidden; $(
 const DRIVE = { KeyW: 'ArrowUp', KeyS: 'ArrowDown', KeyA: 'ArrowLeft', KeyD: 'ArrowRight' };
 addEventListener('keydown', (ev) => { if (ev.metaKey || ev.ctrlKey) return; const k = DRIVE[ev.code] || ev.code; if (k.startsWith('Arrow')) { if (ev.target.matches?.('input')) return; ev.preventDefault(); keys.add(k); $('help').classList.add('gone'); } if (ev.code === 'KeyH') document.body.classList.toggle('bare'); });
 addEventListener('keyup', (ev) => keys.delete(DRIVE[ev.code] || ev.code)); addEventListener('blur', () => keys.clear());
-for (const b of $('pads').children) { b.onpointerdown = (ev) => { ev.preventDefault(); b.setPointerCapture(ev.pointerId); keys.add(b.dataset.k); }; b.onpointerup = b.onpointercancel = () => keys.delete(b.dataset.k); }
+// A thumb stick. Reports x and y from -1 to 1, right and up positive, and springs back when let go.
+function stick(el, move) {
+  const knob = el.firstElementChild, ease = (v) => Math.sign(v) * Math.min(1, Math.max(0, Math.abs(v) - 0.1) * 1.35); let held = null;
+  const at = (ev) => { const b = el.getBoundingClientRect(), r = b.width * 0.34; let x = (ev.clientX - b.left - b.width / 2) / r, y = (ev.clientY - b.top - b.height / 2) / r; const d = Math.max(1, Math.hypot(x, y)); x /= d; y /= d; knob.style.transform = `translate(${x * r}px,${y * r}px)`; move(ease(x), ease(-y)); };
+  const free = (ev) => { if (ev && ev.pointerId !== held) return; held = null; knob.style.transform = ''; el.classList.remove('on'); move(0, 0); };
+  el.addEventListener('pointerdown', (ev) => { ev.preventDefault(); if (held !== null) return; held = ev.pointerId; el.setPointerCapture(held); el.classList.add('on'); at(ev); });
+  el.addEventListener('pointermove', (ev) => { if (ev.pointerId === held) at(ev); });
+  for (const n of ['pointerup', 'pointercancel', 'lostpointercapture']) el.addEventListener(n, free);
+  return () => free();
+}
+const joy = [0, 0]; const letGo = stick($('stick'), (x, y) => { joy[0] = x; joy[1] = y < 0 ? y * 0.6 : y; if (y) $('help').classList.add('gone'); }); addEventListener('blur', letGo);
+// Menus start hidden, so the sea fills the screen.
+function menus(open) { document.body.classList.toggle('shut', !open); $('menus').textContent = open ? 'Hide menus' : 'Menus'; $('menus').setAttribute('aria-expanded', open); letGo(); }
+$('menus').onclick = () => menus(document.body.classList.contains('shut'));
+const fingers = () => { if (!document.body.classList.contains('touch')) { document.body.classList.add('touch'); menus(false); } };
+if (matchMedia('(pointer:coarse)').matches) fingers(); addEventListener('pointerdown', (ev) => ev.pointerType === 'touch' && fingers());
 const touch = new Map(); let moved = 0, pinch = 0;
 canvas.addEventListener('pointerdown', (ev) => { canvas.setPointerCapture(ev.pointerId); touch.set(ev.pointerId, [ev.clientX, ev.clientY]); if (touch.size === 1) moved = 0; pinch = 0; });
 canvas.addEventListener('pointermove', (ev) => {
@@ -190,12 +205,13 @@ async function wake() { // Browsers only allow sound after a click or a key.
   try { audio = new AudioContext(); audio.resume(); await audio.audioWorklet.addModule(URL.createObjectURL(new Blob([worklet], { type: 'text/javascript' })));
     node = new AudioWorkletNode(audio, 'sea', { numberOfInputs: 0, outputChannelCount: [2], processorOptions: { code } }); node.onprocessorerror = () => console.error('The sound stopped working.'); node.connect(audio.destination); } catch (err) { console.error('Sound is unavailable:', err); }
 }
-for (const t of ['pointerdown', 'keydown']) addEventListener(t, wake);
-addEventListener('keydown', (ev) => { if (ev.code === 'KeyM') mute = !mute; });
+for (const t of ['pointerdown', 'pointerup', 'click', 'keydown']) addEventListener(t, wake); // a touch only counts once the finger lifts
+const hush = () => { mute = !mute; $('sound').textContent = mute ? 'Sound off' : 'Sound on'; $('sound').setAttribute('aria-pressed', !mute); };
+addEventListener('keydown', (ev) => { if (ev.code === 'KeyM' && !ev.repeat) hush(); }); $('sound').onclick = hush;
 
 // ---- One step of everything
 function tick(dt, w, h) {
-  clock += dt; const F = f32(inp, 2); F[0] = keys.has('ArrowUp') - 0.6 * keys.has('ArrowDown'); F[1] = keys.has('ArrowRight') - keys.has('ArrowLeft');
+  clock += dt; const F = f32(inp, 2); F[0] = keys.has('ArrowUp') - 0.6 * keys.has('ArrowDown') || joy[1]; F[1] = keys.has('ArrowRight') - keys.has('ArrowLeft') || joy[0];
   for (let i = 0; i < 8; i++) show[i] += (on[i] - show[i]) * Math.min(1, dt * 5); for (let i = 0; i < 3; i++) e.g_sea_show(sea, seaN, i, show[i]);
   e.g_sea_step(sea, seaN, dt); e.g_boat_step(boat, boatN, sea, seaN, inp, 2, dt); const b = f32(boat, 32); e.g_wake_step(sea, seaN, b[0], b[2], dt);
   const d = Math.min(devicePixelRatio || 1, 2) * scale; w ||= Math.max(2, Math.round(canvas.clientWidth * d)); h ||= Math.max(2, Math.round(canvas.clientHeight * d));

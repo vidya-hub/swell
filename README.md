@@ -17,7 +17,9 @@ python3 -m http.server 8141 --directory dist
 
 Open http://localhost:8141.
 
-Arrow keys or WASD drive. Drag to look, scroll to zoom, click the water to splash. H hides the controls and M mutes.
+Arrow keys or WASD drive. Drag to look, scroll to zoom, click the water to splash. The weather, layers and cameras are behind the **Menus** button. H hides everything and M mutes.
+
+On a phone, push the stick up or down for the engine and sideways to steer. Pinch to zoom.
 
 ## How the water works
 
