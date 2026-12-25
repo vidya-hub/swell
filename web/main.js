@@ -34,8 +34,8 @@ P.forEach((p, id) => {
 });
 
 // ---- Memory and simulation state
-const seaN = e.g_sea_size() >>> 0, sea = raw(seaN * 4), boatN = e.g_boat_size() >>> 0, boat = raw(boatN * 4), camN = 21, cam = raw(camN * 4), lens = raw(64), inp = raw(8), FN = e.g_frame_size() >>> 0, frame = raw(FN * 4), dropN = 9 * 2400, drops = raw(dropN * 4), probe = raw(16);
-e.g_sea_init(sea, seaN); e.g_boat_init(boat, boatN, 0, 0, -2.0); f32(lens, 16).fill(0);
+const seaN = e.g_sea_size() >>> 0, sea = raw(seaN * 4), boatN = e.g_boat_size() >>> 0, boat = raw(boatN * 4), camN = 21, resN = e.g_rescue_size() >>> 0, res = raw(resN * 4), crew = raw(6 * 13 * 4), marks = raw(6 * 5 * 4), cam = raw(camN * 4), lens = raw(64), inp = raw(8), FN = e.g_frame_size() >>> 0, frame = raw(FN * 4), dropN = 9 * 2400, drops = raw(dropN * 4), probe = raw(16);
+e.g_sea_init(sea, seaN); e.g_boat_init(boat, boatN, 0, 0, -2.0); f32(lens, 16).fill(0); f32(res, resN).fill(0);
 
 // ---- Textures and targets
 const T2 = gl.TEXTURE_2D, TA = gl.TEXTURE_2D_ARRAY;
@@ -71,6 +71,8 @@ for (let j = 0; j < side; j++) for (let i = 0; i < side; i++) { grid[(j * side +
 for (let j = 0; j < side - 1; j++) for (let i = 0; i < side - 1; i++) { const a = j * side + i, x = Math.abs(i + 0.5 - half), z = Math.abs(j + 0.5 - half), q = [a, a + 1, a + side, a + 1, a + side + 1, a + side]; full.push(...q); if (Math.max(x, z) > half / 2 - 2) ring.push(...q); }
 let gb; const seaV = [full, ring].map((ix) => vao(() => { if (gb) gl.bindBuffer(gl.ARRAY_BUFFER, gb); else gb = buf(gl.ARRAY_BUFFER, grid); gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.BYTE, false, 2, 0); buf(gl.ELEMENT_ARRAY_BUFFER, new Uint32Array(ix)); }));
 let boatCount; const boatV = vao(() => { const v = raw(1800000 * 4), x = raw(600000 * 4); boatCount = e.g_boat_mesh(v, 1800000, x, 600000) >>> 0; const ix = new Uint32Array(e.memory.buffer, x, boatCount); let top = 0; for (const q of ix) if (q > top) top = q; buf(gl.ARRAY_BUFFER, f32(v, (top + 1) * 9)); buf(gl.ELEMENT_ARRAY_BUFFER, ix); attr(0, 3, 36, 0); attr(1, 3, 36, 12); attr(2, 1, 36, 24); attr(3, 2, 36, 28); e.blood_free(v, 1800000 * 4); e.blood_free(x, 600000 * 4); });
+const crewB = gl.createBuffer(); let manCount; const manV = vao(() => { const v = raw(200000 * 4), x = raw(100000 * 4); manCount = e.g_person_mesh(v, 200000, x, 100000) >>> 0; const ix = new Uint32Array(e.memory.buffer, x, manCount); let top = 0; for (const q of ix) if (q > top) top = q; buf(gl.ARRAY_BUFFER, f32(v, (top + 1) * 9)); buf(gl.ELEMENT_ARRAY_BUFFER, ix); attr(0, 3, 36, 0); attr(1, 3, 36, 12); attr(2, 1, 36, 24); e.blood_free(v, 200000 * 4); e.blood_free(x, 100000 * 4);
+  gl.bindBuffer(gl.ARRAY_BUFFER, crewB); gl.bufferData(gl.ARRAY_BUFFER, 6 * 52, gl.DYNAMIC_DRAW); attr(4, 3, 52, 0); attr(5, 3, 52, 12); attr(6, 3, 52, 24); attr(7, 4, 52, 36); for (const i of [4, 5, 6, 7]) gl.vertexAttribDivisor(i, 1); });
 let dropB; const dropV = vao(() => { dropB = buf(gl.ARRAY_BUFFER, dropN * 4, gl.DYNAMIC_DRAW); attr(0, 4, 36, 0); attr(1, 2, 36, 16); attr(2, 3, 36, 24); for (const i of [0, 1, 2]) gl.vertexAttribDivisor(i, 1); });
 
 // ---- Screen-sized targets
@@ -122,12 +124,14 @@ function render(w, h, out = null) {
   { const u = use(7); mixSky(u); gl.uniform1f(u.uShadowPass, 2); gl.uniform4fv(u.uPlane, plane); gl.drawElements(gl.TRIANGLES, boatCount, gl.UNSIGNED_INT, 0); } bind(17, T2, R.mir);
   gl.disable(gl.DEPTH_TEST); mixSky(use(4)); fill(R.f, w, h);
   gl.enable(gl.DEPTH_TEST); gl.clear(gl.DEPTH_BUFFER_BIT); { const u = use(7); mixSky(u); gl.uniform1f(u.uShadowPass, 0); gl.bindVertexArray(boatV); gl.drawElements(gl.TRIANGLES, boatCount, gl.UNSIGNED_INT, 0); }
+  const people = e.g_rescue_people(res, resN, boat, boatN, sea, seaN, crew, 78) >>> 0;
+  if (people) { gl.bindBuffer(gl.ARRAY_BUFFER, crewB); gl.bufferSubData(gl.ARRAY_BUFFER, 0, f32(crew, people * 13)); mixSky(use(15)); gl.bindVertexArray(manV); gl.drawElementsInstanced(gl.TRIANGLES, manCount, gl.UNSIGNED_INT, 0, people); }
   // Keep a copy for the water to look through and reflect.
   gl.bindFramebuffer(gl.READ_FRAMEBUFFER, R.f); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, R.f2); gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT, gl.NEAREST);
   gl.bindFramebuffer(gl.FRAMEBUFFER, R.f); bind(8, T2, R.c2); bind(9, T2, R.z2); { const u = use(5); mixSky(u); gl.uniform4fv(u.uPlane, plane); }
   gl.vertexAttrib1f(1, 0); gl.bindVertexArray(seaV[0]); gl.drawElements(gl.TRIANGLES, full.length, gl.UNSIGNED_INT, 0);
   gl.vertexAttrib1f(1, 1); gl.bindVertexArray(seaV[1]); gl.drawElementsInstanced(gl.TRIANGLES, ring.length, gl.UNSIGNED_INT, 0, 12);
-  const n = e.g_drops(boat, boatN, drops, dropN) >>> 0;
+  let n = e.g_drops(boat, boatN, drops, dropN) >>> 0; n = Math.min(n, 2200); n += e.g_rescue_lights(res, resN, sea, seaN, drops + n * 36, dropN - n * 9) >>> 0;
   { bind(9, T2, null); gl.bindFramebuffer(gl.READ_FRAMEBUFFER, R.f); gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, R.f2); gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.DEPTH_BUFFER_BIT, gl.NEAREST); gl.bindFramebuffer(gl.FRAMEBUFFER, R.f); bind(9, T2, R.z2); }
   if (n) { gl.bindBuffer(gl.ARRAY_BUFFER, dropB); gl.bufferSubData(gl.ARRAY_BUFFER, 0, f32(drops, n * 9)); gl.depthMask(false); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA); mixSky(use(8)); gl.bindVertexArray(dropV); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, n); gl.disable(gl.BLEND); }
   gl.disable(gl.DEPTH_TEST); gl.depthMask(false);
@@ -158,7 +162,7 @@ LAYERS.forEach((name, i) => { const b = document.createElement('button'), s = do
 $('layers').firstElementChild.onclick = (ev) => { const o = $('list').hidden; $('list').hidden = !o; ev.currentTarget.setAttribute('aria-expanded', o); };
 [...$('view').children].forEach((b, i) => (b.onclick = () => { [view.yaw, view.pitch, view.dist] = VIEWS[i]; [...$('view').children].forEach((x, j) => x.setAttribute('aria-pressed', i === j)); }));
 const DRIVE = { KeyW: 'ArrowUp', KeyS: 'ArrowDown', KeyA: 'ArrowLeft', KeyD: 'ArrowRight' };
-addEventListener('keydown', (ev) => { if (ev.metaKey || ev.ctrlKey) return; const k = DRIVE[ev.code] || ev.code; if (k.startsWith('Arrow')) { if (ev.target.matches?.('input')) return; ev.preventDefault(); keys.add(k); $('help').classList.add('gone'); } if (ev.code === 'KeyH') document.body.classList.toggle('bare'); });
+addEventListener('keydown', (ev) => { if (ev.metaKey || ev.ctrlKey) return; const k = DRIVE[ev.code] || ev.code; if (k.startsWith('Arrow')) { if (ev.target.matches?.('input')) return; ev.preventDefault(); keys.add(k); $('help').classList.add('gone'); } if (!$('card').hidden) return; if (ev.code === 'KeyH') document.body.classList.toggle('bare'); });
 addEventListener('keyup', (ev) => keys.delete(DRIVE[ev.code] || ev.code)); addEventListener('blur', () => keys.clear());
 for (const b of $('pads').children) { b.onpointerdown = (ev) => { ev.preventDefault(); b.setPointerCapture(ev.pointerId); keys.add(b.dataset.k); }; b.onpointerup = b.onpointercancel = () => keys.delete(b.dataset.k); }
 const touch = new Map(); let moved = 0, pinch = 0;
@@ -193,14 +197,48 @@ async function wake() { // Browsers only allow sound after a click or a key.
 for (const t of ['pointerdown', 'keydown']) addEventListener(t, wake);
 addEventListener('keydown', (ev) => { if (ev.code === 'KeyM') mute = !mute; });
 
+// ---- The rescue. Blood keeps the rules; this shows them.
+const CALLS = [
+  ['A dinghy has turned over', 'Two people are in the water. Watch for their red flares.'],
+  ['Fishing boat sinking', 'Three crew jumped clear. The wind is getting up.'],
+  ['Yacht on its side', 'Four people are drifting apart in a near gale.'],
+  ['Ferry lifeboat lost', 'Five people, scattered. The sun is almost down.'],
+  ['The big one', 'Six people in a full storm, with the light going.'],
+];
+const probe6 = raw(24); let level = -1, over = false, onYes = null;
+const pins = Array.from({ length: 6 }, () => { const d = document.createElement('div'), t = document.createElement('span'); d.className = 'mark'; d.hidden = true; d.style.display = 'none'; d.append(t, document.createElement('i')); $('marks').append(d); return { d, t }; });
+function card(title, body, yes, act, no = 'Just sail') { $('ch').textContent = title; $('ct').textContent = body; $('yes').textContent = yes; $('no').textContent = no; onYes = act; $('card').hidden = false; keys.clear(); $('yes').focus({ preventScroll: true }); }
+$('yes').onclick = () => { $('card').hidden = true; canvas.focus({ preventScroll: true }); onYes?.(); };
+function sail() { $('card').hidden = true; level = -1; e.g_rescue_stop(res, resN); document.body.classList.remove('duty'); $('call').hidden = true; for (const p of pins) p.d.style.display = 'none'; canvas.focus({ preventScroll: true }); }
+$('no').onclick = $('quit').onclick = sail;
+function brief(k) { card(`Call ${k + 1}: ${CALLS[k][0]}`, `${CALLS[k][1]} Come alongside slowly, under 8 knots, and hold there until they are aboard. The ring round each marker is the warmth they have left.`, 'Cast off', () => begin(k)); }
+function begin(k, seed = Math.floor(Math.random() * 6e6)) {
+  e.g_rescue_weather(k, probe6, 6); const w = f32(probe6, 6); [v.wind, v.swell, v.cloud, v.sun, v.mist] = w; for (const q of ['wind', 'swell', 'cloud', 'sun', 'mist']) $(q).value = v[q];
+  weather(); haste = 16; skyAt = 0; for (let i = 0; i < 3; i++) e.g_sea_step(sea, seaN, 1 / 60); e.g_boat_settle(boat, boatN, sea, seaN); e.g_rescue_start(res, resN, boat, boatN, k, seed); level = k; over = false; document.body.classList.add('duty'); $('call').hidden = false; labels();
+}
+$('go').onclick = () => brief(0);
+function follow() {
+  const r = f32(res, resN).slice(), n = e.g_rescue_marks(res, resN, boat, boatN, frame, FN, marks, 30) >>> 0, m = f32(marks, 30), W = canvas.clientWidth, H = canvas.clientHeight;
+  // Markers that share a place are moved apart, so each number can be read.
+  const put = []; for (let i = 0; i < n; i++) { const o = i * 5, x = (m[o] * 0.5 + 0.5) * W; let y = (0.5 - m[o + 1] * 0.5) * H; const way = y > H / 2 ? -50 : 50; if (!m[o + 2]) for (let k = 0; k < 6 && put.some((q) => Math.abs(q[0] - x) < 46 && Math.abs(q[1] - y) < 46); k++) y += way; put.push([x, y]); }
+  pins.forEach((p, i) => { p.d.style.display = i < n ? '' : 'none'; if (i >= n) return; const [x, y, seen, d, w] = m.subarray(i * 5, i * 5 + 5), [px, py] = put[i], t = `${Math.round(d)}`;
+    if (p.t.textContent !== t) p.t.textContent = t; p.d.classList.toggle('in', !!seen); p.d.style.transform = `translate(${px.toFixed(1)}px,${(py - (seen ? 26 : 0)).toFixed(1)}px)`; p.d.style.setProperty('--w', w.toFixed(3)); p.d.style.setProperty('--c', w > 0.5 ? '#8fe0c0' : w > 0.25 ? '#ffc266' : '#ff6a4d'); p.d.style.setProperty('--a', `${Math.atan2(-y * H, x * W).toFixed(3)}rad`); });
+  const T = `${r[4]} of ${r[3]} safe${r[5] ? `, ${r[5]} lost` : ''}`, h = r[1] !== 1 ? '' : r[6] === 1 ? `Too fast: ${Math.abs(speed * 1.944).toFixed(0)} knots. Slow to 8` : r[6] === 2 ? 'Hold here, they are climbing aboard' : 'Steer for the nearest marker';
+  if ($('tally').textContent !== T) $('tally').textContent = T; if ($('hint').textContent !== h) $('hint').textContent = h; $('hint').classList.toggle('warn', r[6] === 1); $('grip').firstChild.style.transform = `scaleX(${r[8].toFixed(3)})`;
+  if (r[1] >= 2 && !over) { over = true; const k = level, won = r[1] === 2, time = `${Math.floor(r[2] / 60)}:${String(Math.floor(r[2] % 60)).padStart(2, '0')}`; setTimeout(() => { if (level !== k || !over) return;
+    if (!won) card(`${r[4]} of ${r[3]} came home`, r[4] ? 'The cold reached the others first. Head for whoever has the least warmth left, and start slowing 40 metres out.' : 'The cold reached them first. Head for the flares, and start slowing 40 metres out.', 'Try again', () => begin(k));
+    else if (k + 1 < CALLS.length) card('Everyone is safe', `All ${r[3]} aboard in ${time}. Another call is coming in, and the weather is worse.`, 'Next call', () => brief(k + 1));
+    else card('Every call answered', `All ${r[3]} aboard in ${time}, in a full storm. Nobody was left behind tonight.`, 'Sail it again', () => brief(0)); }, 2600); }
+}
+
 // ---- One step of everything
 function tick(dt, w, h) {
   clock += dt; const F = f32(inp, 2); F[0] = keys.has('ArrowUp') - 0.6 * keys.has('ArrowDown'); F[1] = keys.has('ArrowRight') - keys.has('ArrowLeft');
   for (let i = 0; i < 8; i++) show[i] += (on[i] - show[i]) * Math.min(1, dt * 5); for (let i = 0; i < 3; i++) e.g_sea_show(sea, seaN, i, show[i]);
-  e.g_sea_step(sea, seaN, dt); e.g_boat_step(boat, boatN, sea, seaN, inp, 2, dt); const b = f32(boat, 32); e.g_wake_step(sea, seaN, b[0], b[2], dt);
+  e.g_sea_step(sea, seaN, dt); e.g_boat_step(boat, boatN, sea, seaN, inp, 2, dt); const b = f32(boat, 32); e.g_wake_step(sea, seaN, b[0], b[2], dt); e.g_rescue_step(res, resN, boat, boatN, sea, seaN, dt);
   const d = Math.min(devicePixelRatio || 1, 2) * scale; w ||= Math.max(2, Math.round(canvas.clientWidth * d)); h ||= Math.max(2, Math.round(canvas.clientHeight * d));
   f32(cam, camN).set([view.yaw, view.pitch, view.dist, view.mode, w, h, clock, v.sun, sunAz, v.cloud, dt, ...show, mist += (v.mist - mist) * Math.min(1, dt * 2), waves]);
-  e.g_frame(boat, boatN, sea, seaN, cam, camN, lens, 16, frame, FN); speed = f32(frame, FN)[63]; node?.port.postMessage([v.wind, b[13], speed, b[17], Math.min(1, b[16] * 2.2), waves, mute || document.hidden ? 0 : 1, 0]); render(w, h);
+  e.g_frame(boat, boatN, sea, seaN, cam, camN, lens, 16, frame, FN); const duty = f32(res, resN); f32(frame, FN).set(duty.subarray(12, 16), 104); speed = f32(frame, FN)[63]; if (level >= 0) follow(); node?.port.postMessage([v.wind, b[13], speed, b[17], Math.min(1, b[16] * 2.2), waves, mute || document.hidden ? 0 : 1, duty[7]]); render(w, h);
 }
 // Resolution follows the graphics chip, but only while lowering it really helps.
 let scale = +Q.get('scale') || 0.75, slow = 0, seen = 0;
@@ -213,6 +251,6 @@ let then = 0, note = 0; const measure = () => { const at = (e.g_sea_out(0) >>> 0
 const loop = (now) => { requestAnimationFrame(loop); const dt = Math.min(0.05, (now - (then || now)) / 1000); then = now; if (dt <= 0) return; tick(dt); if (!document.hidden) pace(dt * 1000); if (now - note > 400) { note = now; measure(); labels(); } };
 weather(); measure(); labels();
 document.addEventListener('visibilitychange', () => document.hidden && node?.port.postMessage([0, 0, 0, 0, 1, 0, 0, 0]));
-window.app = { e, sound: () => ({ audio, node }), cover: () => { const px = new Uint8Array(R.w * R.h * 4); gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.readPixels(0, 0, R.w, R.h, gl.RGBA, gl.UNSIGNED_BYTE, px); return px; }, gl, tick, view, keys, on, v, weather, labels, measure, splash, render, boat: () => f32(boat, 32), sea: () => f32(sea, seaN), setScale: (s) => (scale = s), sky: (n = 144) => { for (let i = 0; i < 24; i++) e.g_sea_step(sea, seaN, 1 / 60); tick(1 / 60); skyAt = 0; skyStep(n); }, F: () => f32(frame, FN), gpu: () => gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4)) };
+window.app = { e, begin, brief, sail, rescue: () => f32(res, resN), sound: () => ({ audio, node }), cover: () => { const px = new Uint8Array(R.w * R.h * 4); gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.readPixels(0, 0, R.w, R.h, gl.RGBA, gl.UNSIGNED_BYTE, px); return px; }, gl, tick, view, keys, on, v, weather, labels, measure, splash, render, boat: () => f32(boat, 32), sea: () => f32(sea, seaN), setScale: (s) => (scale = s), sky: (n = 144) => { for (let i = 0; i < 24; i++) e.g_sea_step(sea, seaN, 1 / 60); tick(1 / 60); skyAt = 0; skyStep(n); }, F: () => f32(frame, FN), gpu: () => gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4)) };
 tick(1 / 60, 64, 64); skyStep(COLS * ROWS * 3); tick(1 / 60);
 $('load').classList.add('gone'); if (!Q.has('manual')) { requestAnimationFrame(loop); setTimeout(() => $('help').classList.add('gone'), 14000); }

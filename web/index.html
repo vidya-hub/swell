@@ -2,8 +2,8 @@
 <html lang="en">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<title>Swell</title>
-<meta name="description" content="A simulated sea you can steer a boat through, written in Blood.">
+<title>Swell: storm rescue</title>
+<meta name="description" content="A storm rescue game on a simulated sea, written in Blood.">
 <style>
 *{box-sizing:border-box}
 html,body{margin:0;height:100%;background:#0b1a20;color:#f3f1ea;font:15px/1.4 "Avenir Next",Avenir,"Segoe UI",system-ui,sans-serif;overflow:hidden;-webkit-user-select:none;user-select:none}
@@ -35,6 +35,23 @@ input[type=range]::-moz-range-thumb{width:18px;height:18px;border:0;border-radiu
 #pads{display:none}
 @media (pointer:coarse){#pads{display:flex;position:fixed;left:50%;transform:translateX(-50%);bottom:246px;gap:10px}#pads button{width:62px;height:56px;border:0;border-radius:12px;background:rgba(9,24,30,.7);font-size:22px}}
 @media (max-width:700px){#sea{right:12px;left:12px;bottom:12px;width:auto}#view{bottom:auto;top:66px;right:12px}#layers{top:12px;right:12px;width:180px}#help{left:14px;right:14px;top:126px;max-width:none;font-size:14px}#help b{display:none}#pads{bottom:266px}}
+.act{border:0;border-radius:8px;padding:11px 18px;background:#f36b21;color:#1a0d05;font-weight:700}.act:hover{background:#ff8440}
+.plain{border:0;border-radius:8px;padding:11px 14px;background:none;text-decoration:underline;text-underline-offset:3px}
+#go{width:100%;margin-top:12px}
+#call{left:50%;transform:translateX(-50%);top:20px;padding:12px 18px;min-width:300px;text-align:center}
+#call[hidden],#card[hidden]{display:none}
+#call b{display:block;font-size:18px}#call p{margin:2px 0 0;min-height:1.4em}#call p.warn{color:#ffb27a;font-weight:600}
+#grip{height:4px;border-radius:2px;margin-top:8px;background:rgba(255,255,255,.16);overflow:hidden}#grip i{display:block;height:100%;width:100%;background:#f36b21;transform:scaleX(0);transform-origin:left}
+#call .plain{position:absolute;right:4px;top:4px;padding:6px 10px;font-size:13px}
+#card{position:fixed;z-index:3;left:50%;top:50%;transform:translate(-50%,-50%);width:min(430px,calc(100vw - 28px));padding:24px 26px;background:rgba(9,24,30,.92);border-radius:12px}
+#card h2{margin:0 0 8px;font-size:26px;line-height:1.15}#card p{margin:0 0 10px}#card div{display:flex;gap:6px;align-items:center;margin-top:16px}
+#marks{position:fixed;inset:0;pointer-events:none}
+.mark{position:absolute;left:0;top:0;width:44px;height:44px;margin:-22px 0 0 -22px;border-radius:50%;display:grid;place-content:center;font-size:13px;font-weight:700;font-variant-numeric:tabular-nums}
+.mark::before{content:"";position:absolute;inset:0;border-radius:50%;background:conic-gradient(var(--c) calc(var(--w)*360deg),rgba(9,24,30,.65) 0);-webkit-mask:radial-gradient(closest-side,transparent 82%,#000 84%);mask:radial-gradient(closest-side,transparent 82%,#000 84%)}
+.mark::after{content:"";position:absolute;inset:4px;border-radius:50%;background:rgba(9,24,30,.66);z-index:-1}
+.mark i{position:absolute;left:50%;top:50%;width:0;height:0;margin:-6px 0 0 -6px;border:6px solid transparent;border-left:9px solid var(--c);transform:rotate(var(--a)) translateX(32px)}.mark.in i{display:none}
+body.duty #sea,body.duty #layers,body.duty #help{display:none}
+@media (max-width:700px){body.duty #view{top:auto;bottom:12px;left:50%;right:auto;transform:translateX(-50%)}#call{left:12px;right:12px;top:12px;min-width:0;transform:none}body.duty #pads{bottom:72px}}
 body.bare .panel,body.bare #help,body.bare #pads{display:none!important}
 @media (prefers-reduced-motion:reduce){#load,#help{transition:none}}
 </style>
@@ -49,10 +66,14 @@ body.bare .panel,body.bare #help,body.bare #pads{display:none!important}
   <label class="row">Cloud<input id="cloud" type="range" min="0" max="1" step="0.01" value="0.42"><output></output></label>
   <label class="row">Mist<input id="mist" type="range" min="0" max="1" step="0.01" value="0.3"><output></output></label>
   <label class="row">Sun<input id="sun" type="range" min="-3" max="70" step="0.5" value="11"><output></output></label>
+  <button id="go" class="act">Start the rescue</button>
 </section>
 <section id="layers" class="panel" aria-label="Layers"><button aria-expanded="false" aria-controls="list">Layers</button><div id="list" hidden></div></section>
 <div id="view" class="panel" role="group" aria-label="Camera"><button aria-pressed="true">Chase</button><button aria-pressed="false">Waterline</button><button aria-pressed="false">Aerial</button></div>
 <div id="pads" aria-label="Boat controls"><button data-k="ArrowLeft" aria-label="Left">◀</button><button data-k="ArrowUp" aria-label="Ahead">▲</button><button data-k="ArrowDown" aria-label="Astern">▼</button><button data-k="ArrowRight" aria-label="Right">▶</button></div>
+<div id="marks" aria-hidden="true"></div>
+<section id="call" class="panel" aria-label="Rescue" hidden><b id="tally"></b><p id="hint" role="status"></p><div id="grip"><i></i></div><button id="quit" class="plain">Stop</button></section>
+<section id="card" role="dialog" aria-labelledby="ch" hidden><h2 id="ch"></h2><p id="ct"></p><div><button id="yes" class="act"></button><button id="no" class="plain">Just sail</button></div></section>
 <div id="load"><p id="status" role="status">Loading the sea</p></div>
 <script type="module" src="main.js"></script>
 </body>

@@ -1,7 +1,7 @@
 namespace sea
 
 // Everything one picture needs, packed for the shaders: camera, sun, weather, boat.
-pub const F_SIZE: u32 = 104u32
+pub const F_SIZE: u32 = 108u32
 @export("g_frame_size")
 pub fn g_frame_size() -> u32 { F_SIZE }
 

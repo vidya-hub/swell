@@ -3,7 +3,7 @@ namespace sea
 // Every shader, as GLSL text. The page only compiles what it is given.
 const COMMON: str = r#"#version 300 es
 precision highp float;precision highp int;precision highp sampler2D;precision highp sampler2DArray;precision highp sampler3D;precision highp sampler2DShadow;
-layout(std140) uniform Frame{vec4 F[26];};
+layout(std140) uniform Frame{vec4 F[27];};
 #define EYE F[4].xyz
 #define TIME F[4].w
 #define NEAR F[5].w
@@ -269,6 +269,9 @@ void main(){
   vec3 under=E*vec3(.012,.060,.062)*1.2;col=mix(col,under+col*.45,sat(am*.75)*(1.-cov)*.55);
   col=mix(col,fl,sat(cov*(.72+.28*thick)));
   col=mix(col,fl,lap*smoothstep(.30,.75,f1.g*.5+f2.b*.5)*.8*F[17].w);
+  // A flare lights the sea red, with its own path of glitter.
+  if(F[26].w>.002){vec3 L=F[26].xyz-vW;float d2=dot(L,L);L/=sqrt(d2);vec3 Hf=normalize(V+L);vec2 zf=-(Hf.xz/max(Hf.y,.05))+(N.xz/N.y);float pf=exp(-.5*(zf.x*zf.x/(var.x+.004)+zf.y*zf.y/(var.y+.004)))/(2.*PI*sqrt((var.x+.004)*(var.y+.004)));
+    float ff=.02+.98*pow(1.-sat(dot(Hf,V)),5.),hq=max(Hf.y,.15);col+=vec3(1.,.09,.04)*F[26].w*3200./(d2+500.)*(min(pf*ff/(4.*hq*hq*hq*hq*max(cv,.1)),30.)*.35+sat(cov)*sat(L.y+.2)*.12+.005);}
   // Haze over distance matches the sky at the horizon.
   float hz=1.-exp(-pow(dist*(1.+F[25].z*F[25].z*3.)/mix(19000.,5200.,sat(WIND.w*WIND.w*.55+U*.018)),1.15));
   col=mix(col,sky(normalize(vec3(-V.x,.012,-V.z)),3.5),hz);
@@ -378,13 +381,35 @@ void main(){
   o=vec4(col,1);}
 "#
 
+// ---- People, in the water or on deck.
+const VS_PERSON: str = r#"
+layout(location=0) in vec3 aP;layout(location=1) in vec3 aN;layout(location=2) in float aM;
+layout(location=4) in vec3 iX;layout(location=5) in vec3 iY;layout(location=6) in vec3 iZ;layout(location=7) in vec4 iP;
+out vec3 vW,vN;out float vY;flat out float vM;
+void main(){vec3 p=aP,n=aN;vM=aM;
+  if(aM>24.5){float a=iP.w>.01?sin(TIME*6.+iP.x)*.45*iP.w-.15-(1.-iP.w)*1.1:-2.75;mat2 R=mat2(cos(a),sin(a),-sin(a),cos(a));vec2 c=vec2(.20,.17);p.xy=R*(p.xy-c)+c;n.xy=R*n.xy;}
+  vY=p.y;mat3 B=mat3(iX,iY,iZ);vW=B*p+iP.xyz;vN=B*n;gl_Position=VP()*vec4(vW,1);}
+"#
+const FS_PERSON: str = r#"
+in vec3 vW,vN;in float vY;flat in float vM;out vec4 o;
+void main(){vec3 N=normalize(vN),V=normalize(EYE-vW);int m=int(vM+.5);
+  vec3 c=m==20?vec3(.90,.17,.012):m==21||m==26?vec3(.52,.29,.19):m==23?vec3(.85,.88,.86):m==24?vec3(.030,.020,.014):vec3(.030,.048,.075);float r=m==20?.42:m==23?.25:.5;
+  float sh=boatShade(vW+N*.04,.001,true)*cloudShade(vW),nl=sat(dot(N,SUN)*.9+.1);
+  vec3 up=sky(normalize(N+vec3(0,.35,0)),7.),sea=(SUNL*.012+sky(vec3(0,1,0),8.)*.10)*vec3(.45,.9,1.);
+  vec3 col=c*(SUNL*nl*sh/PI+mix(sea,up,sat(N.y*.5+.55)));
+  vec3 H=normalize(V+SUN),R=reflect(-V,N);float g=2./(r*r*r*r)-2.;col+=SUNL*sh*nl*min(pow(sat(dot(N,H)),g)*(g+2.)*.004,4.)+sky(vec3(R.x,max(R.y,.02),R.z),r*8.)*(.04+.3*pow(1.-sat(dot(N,V)),5.))*step(0.,R.y);
+  vec3 L=F[26].xyz-vW;float d2=dot(L,L);col+=c*vec3(1.,.10,.05)*F[26].w*sat(dot(N,L)/sqrt(d2)*.7+.3)*900./(d2+400.);
+  o=vec4(col,1);}
+"#
+
 // ---- Spray.
 const VS_DROP: str = r#"
 layout(location=0) in vec4 aP;layout(location=1) in vec2 aA;layout(location=2) in vec3 aV;out vec2 vC;out float vA,vR,vZ,vM,vL;flat out float vS;
 void main(){vec2 c=vec2(gl_VertexID&1,gl_VertexID>>1)*2.-1.;vC=c;vM=step(aA.x,-.0001);vA=abs(aA.x);vR=fract(aA.y);vS=aA.y>=2.?floor(aA.y-2.)/8.:-1.;
   // Fast water smears along its path, as it would in a photograph.
-  vec3 rx=normalize(F[5].xyz),uy=normalize(F[6].xyz);vec2 v=vec2(dot(aV,rx),dot(aV,uy))*(vS>=0.?.012:vM>.5?.10:.075);float l=length(v);vec2 d=l>.001?v/l:vec2(1,0);
-  vec2 q=d*c.x*(aP.w+l)+vec2(-d.y,d.x)*c.y*aP.w;vec3 p=aP.xyz+rx*q.x+uy*q.y;
+  vec3 rx=normalize(F[5].xyz),uy=normalize(F[6].xyz);vec2 v=vec2(dot(aV,rx),dot(aV,uy))*(vS>1.5?.045:vS>=0.?.012:vM>.5?.10:.075);float l=length(v);vec2 d=l>.001?v/l:vec2(1,0);
+  float big=vS>1.5?max(aP.w,dot(aP.xyz-EYE,F[7].xyz)*.0045):aP.w;
+  vec2 q=d*c.x*(big+l)+vec2(-d.y,d.x)*c.y*big;vec3 p=aP.xyz+rx*q.x+uy*q.y;
   vL=cloudShade(aP.xyz)*boatShade(aP.xyz,.001,false);
   vZ=dot(p-EYE,F[7].xyz);vA*=smoothstep(.5,3.,vZ);gl_Position=VP()*vec4(p,1);}
 "#
@@ -400,6 +425,9 @@ void main(){float r=length(vC);if(r>1.)discard;float core=1.-r*r,d;
   d=mix(max(bead,core*core*.16),mist,vM);
   float z=linz(texelFetch(uDepth,ivec2(gl_FragCoord.xy),0).r);d*=sat((z-vZ)*(vM>.5?.7:1.6));
   vec2 q=gl_FragCoord.xy*RES.zw*2.-1.;float mu=dot(normalize(F[7].xyz+F[5].xyz*q.x+F[6].xyz*q.y),SUN);
+  if(vS>1.5){// A flare or a lamp: light only, nothing behind it is hidden.
+    float a=exp(-r*r*7.)*(1.-r*r)+.20*pow(max(1.-r,0.),2.);float see=sat((z-vZ)*.8+.6);
+    vec3 cl=vS>3.?vec3(1.5,1.6,1.7):mix(vec3(3.2,.22,.10),vec3(4.,2.2,1.5),smoothstep(1.,4.,vA));o=vec4(cl*a*vA*see,0.);return;}
   if(vS>=0.){// Diesel smoke: soot swallows light, so black smoke stays dark and thin blue haze glows.
     float a6=vR*6.28;vec2 c2=mat2(cos(a6),sin(a6),-sin(a6),cos(a6))*vC;float n=texture(uFoam,c2*.06+vR*5.).b*.5+texture(uFoam,c2*.17+vR*9.-TIME*.012).b*.3+texture(uFoam,c2*.11+vR*3.+TIME*.008).g*.2;
     float puff=smoothstep(.0,.85,core*1.05+(n-.5)*1.8-.08)*smoothstep(0.,.5,core);vec3 rx=normalize(F[5].xyz),uy=normalize(F[6].xyz);
@@ -481,20 +509,20 @@ fn say(mut out: [u8], mut n: u64, s: str) {
 @export("g_shader")
 pub fn g_shader(id: u32, half: u32, mut out: [u8]) -> u32 {
     let n = 0u64
-    if id > 14u32 { return 0 }
+    if id > 15u32 { return 0 }
     say(mut out, mut n, COMMON)
     if half == 0 { say(mut out, mut n, "#define VERT\n") }
-    let lit = id == 5 || id == 7 || id == 8 || id == 13
+    let lit = id == 5 || id == 7 || id == 8 || id == 13 || id == 15
     if id == 4 || lit { say(mut out, mut n, SKYLIB) }
     if id == 2 || lit { say(mut out, mut n, CLOUDLIB) }
     if lit { say(mut out, mut n, SHADELIB) }
     if id == 0 || id == 5 || id == 13 { say(mut out, mut n, if id == 0 { "\n#define CHOP F[16].w\n" } else { SEALIB }) }
     if half == 0 {
-        say(mut out, mut n, match id { 5 => VS_SEA, 6 => VS_BOAT, 7 => VS_BOAT, 8 => VS_DROP, _ => VS_FULL })
+        say(mut out, mut n, match id { 5 => VS_SEA, 6 => VS_BOAT, 7 => VS_BOAT, 8 => VS_DROP, 15 => VS_PERSON, _ => VS_FULL })
     } else {
         say(mut out, mut n, match id {
             0 => FS_TILE, 1 => FS_WAKEFOAM, 2 => FS_SKY, 3 => FS_NONE, 4 => FS_BACK, 5 => FS_SEA, 6 => FS_NONE, 7 => FS_BOAT, 8 => FS_DROP,
-            9 => FS_DOWN, 10 => FS_UP, 11 => FS_TONE, 13 => FS_FOG, 14 => FS_FOGMIX, _ => FS_FXAA })
+            9 => FS_DOWN, 10 => FS_UP, 11 => FS_TONE, 13 => FS_FOG, 14 => FS_FOGMIX, 15 => FS_PERSON, _ => FS_FXAA })
     }
     n.to_u32()
 }

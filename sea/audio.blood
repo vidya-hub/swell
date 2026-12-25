@@ -1,7 +1,7 @@
 namespace sea
 
 // The sound of it, made a sample at a time. Runs in the audio thread with its own memory.
-// p: 0 wind m/s, 1 throttle, 2 boat speed, 3 slam, 4 stern in water, 5 wave height, 6 volume
+// p: 0 wind m/s, 1 throttle, 2 boat speed, 3 slam, 4 stern in water, 5 wave height, 6 volume, 7 rescue events
 const A_IN: u64 = 8          // smoothed controls
 const A_RND: u64 = 1
 const A_T: u64 = 2
@@ -38,11 +38,41 @@ fn low(mut a: [f32], i: u64, x: f32, f: f32, rate: f32) -> f32 {
     a[FL + i * 2]
 }
 
+const A_EV: u64 = 60         // last event, its age, its kind
+/// A struck bell: tones that do not quite fit together, dying at different rates.
+fn bell(t: f32, f: f32) -> f32 {
+    if t < 0.0 || t > 4.0 { return 0.0 }
+    (sinf(TAU * f * t) * std.f32.exp(-t * 1.9) + 0.6 * sinf(TAU * f * 2.0 * t) * std.f32.exp(-t * 3.0) + 0.45 * sinf(TAU * f * 2.76 * t) * std.f32.exp(-t * 4.6) + 0.25 * sinf(TAU * f * 5.4 * t) * std.f32.exp(-t * 9.0)) * minf(t * 900.0, 1.0)
+}
+fn signal(kind: f32, t: f32, n: f32) -> f32 {
+    if kind == 1.0 { return 0.16 * (bell(t, 659.0) + bell(t - 0.22, 880.0)) }
+    if kind == 2.0 {
+        // The two-tone radio alarm.
+        if t > 1.5 { return 0.0 }
+        let q = std.f32.floor(t * 4.0)
+        let f = if q - 2.0 * std.f32.floor(q * 0.5) < 0.5 { 2200.0f32 } else { 1300.0f32 }
+        return (sinf(TAU * f * t) * 0.07 + n * 0.012) * minf((1.5 - t) * 20.0, 1.0)
+    }
+    if kind == 3.0 { return 0.20 * bell(t * 0.7, 196.0) }
+    if kind == 4.0 { return 0.14 * (bell(t, 523.0) + bell(t - 0.25, 659.0) + bell(t - 0.50, 784.0) + bell(t - 0.80, 1047.0)) }
+    if kind == 5.0 { return n * 0.075 * std.f32.exp(-t * 2.2) * minf(t * 30.0, 1.0) + 0.02 * sinf(TAU * (900.0 * t + 420.0 * t * t)) * std.f32.exp(-t * 3.0) }
+    0.0
+}
+
 @export("g_sound")
 pub fn g_sound(mut a: [f32], p: [f32], mut l: [f32], mut r: [f32], rate: f32) {
     if a[A_RND] < 1.0 { a[A_RND] = 777.0 }
     if p[3] > a[A_LAST] + 0.35 && p[3] > 1.2 { a[A_BANG] = maxf(a[A_BANG], minf((p[3] - 0.8) * 0.28, 1.0)) }
     a[A_LAST] = p[3]
+    if p[7] != a[A_EV] {
+        a[A_EV] = p[7]
+        let kind = p[7] - 8.0 * std.f32.floor(p[7] / 8.0)
+        // A distant flare must not cut a bell short.
+        if kind != 5.0 || a[A_EV + 1] > 2.0 || a[A_EV + 2] == 5.0 || a[A_EV + 2] == 0.0 {
+            a[A_EV + 1] = 0.0
+            a[A_EV + 2] = kind
+        }
+    }
     for i in 0..l.len() {
         for c in 0..7u64 { a[A_IN + c] = a[A_IN + c] + (p[c] - a[A_IN + c]) * (if c == 6 { 0.0006 } else { 0.00008 }) }
         let wind = a[A_IN]
@@ -95,9 +125,11 @@ pub fn g_sound(mut a: [f32], p: [f32], mut l: [f32], mut r: [f32], rate: f32) {
         let back = a[DL + (q + DN - 4310) % DN]
         let back2 = a[DL + (q + DN - 6733) % DN]
         a[DL + q] = (mid + moan * 0.4) * 0.5 + back * 0.22
+        a[A_EV + 1] = minf(a[A_EV + 1] + 1.0 / rate, 100.0)
+        let call = low(mut a, 15, signal(a[A_EV + 2], a[A_EV + 1], n1), 5000.0, rate)
         let vol = a[A_IN + 6]
-        let x = (mid + deep + wash + moan + air + fall + back * 0.20) * vol * 0.80
-        let y = (mid + deep2 + wash2 + moan * 0.85 + air * 0.8 + fall * 0.8 + back2 * 0.20) * vol * 0.80
+        let x = (call + mid + deep + wash + moan + air + fall + back * 0.20) * vol * 0.80
+        let y = (call + mid + deep2 + wash2 + moan * 0.85 + air * 0.8 + fall * 0.8 + back2 * 0.20) * vol * 0.80
         l[i] = x / sqrtf(1.0 + x * x)
         r[i] = y / sqrtf(1.0 + y * y)
     }

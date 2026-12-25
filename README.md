@@ -25,6 +25,8 @@ Arrow keys or WASD drive. Drag to look, scroll to zoom, click the water to splas
 
 **Materials.** The wood grain, chipped paint, rust, rope and canvas are all computed at start-up. Paint wears first at seams, nails weep rust, and weed grows at the waterline.
 
+**Rescue.** Press "Start the rescue". People are in the water, firing red flares, and the ring round each marker is the warmth they have left. Come alongside under 8 knots and hold there until they climb aboard. There are five calls, each in worse weather than the last.
+
 **Engine.** A slow three-cylinder diesel. Each firing makes one thump in the sound and one puff from the exhaust. Smoke is blackest when the engine pulls hard at low speed, then rises and drifts with the wind.
 
 **Foam.** Water breaks where the surface folds. The limits are set so foam covers about as much sea as ships have recorded (Monahan, 1980).
@@ -40,6 +42,7 @@ bun tests/waves.mjs   # wave height, speed, slope and crest shape against theory
 bun tests/wake.mjs    # ring speed and the Kelvin wake angle
 bun tests/boat.mjs    # floating, steering, self-righting, a gale
 bun tests/seat.mjs    # the water always meets the hull
+bun tests/rescue.mjs 0  # a robot skipper plays call 1 (0 to 4)
 bun tests/jump.mjs  # sudden weather changes do not throw the boat
 bun tests/engine.mjs  # smoke follows load and wind
 bun tests/sound.mjs   # clean sound at every setting

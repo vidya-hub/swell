@@ -49,6 +49,19 @@ pub fn hull_at(t: f32, u: f32) -> f32 {
     hull_w(t) * std.f32.pow(1.0 - r * r * r, 0.72) * flare
 }
 
+/// Puts the boat upright and still on the water it is above, keeping its heading.
+@export("g_boat_settle")
+pub fn g_boat_settle(mut b: [f32], m: [f32]) {
+    let f = axes(b).z
+    let half = std.f32.atan2(f.x, f.z) * 0.5
+    put3(mut b, B_ROT, v3(0.0, sinf(half), 0.0))
+    b[B_ROT + 3] = cosf(half)
+    put3(mut b, B_VEL, v3(0.0, 0.0, 0.0))
+    put3(mut b, B_ANG, v3(0.0, 0.0, 0.0))
+    b[B_THR] = 0.0
+    b[B_SLAM] = 0.0
+    b[B_POS + 1] = surface(m, b[B_POS], b[B_POS + 2]).p.y
+}
 @export("g_boat_init")
 pub fn g_boat_init(mut b: [f32], x: f32, z: f32, heading: f32) {
     for i in 0..b.len() { b[i] = 0.0 }

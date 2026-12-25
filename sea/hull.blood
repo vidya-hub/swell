@@ -512,6 +512,43 @@ fn boat() -> Mesh {
     m
 }
 
+/// Someone in a lifejacket. y = 0 is where the water comes to. The right arm waves.
+fn person() -> Mesh {
+    let v: Vec<f32> = []
+    let i: Vec<u32> = []
+    let m = Mesh { v: v, i: i }
+    m.ball(v3(0.0, -0.05, 0.0), v3(0.20, 0.32, 0.13), 22.0, 12)
+    m.ball(v3(0.095, 0.07, 0.075), v3(0.105, 0.24, 0.10), 20.0, 12)
+    m.ball(v3(-0.095, 0.07, 0.075), v3(0.105, 0.24, 0.10), 20.0, 12)
+    m.ball(v3(0.0, 0.10, -0.07), v3(0.19, 0.22, 0.085), 20.0, 12)
+    m.ring(v3(0.0, 0.27, 0.0), v3(0.0, 1.0, 0.15).norm(), 0.115, 0.060, 1.0, 20.0)
+    m.ring(v3(0.0, 0.00, 0.01), v3(0.0, 1.0, 0.0), 0.185, 0.018, 1.8, 23.0)
+    m.tube(v3(0.0, 0.25, 0.0), v3(0.0, 0.38, 0.01), 0.055, 21.0)
+    m.ball(v3(0.0, 0.46, 0.02), v3(0.082, 0.115, 0.098), 21.0, 14)
+    m.ball(v3(0.0, 0.495, -0.004), v3(0.090, 0.100, 0.100), 24.0, 14)
+    for q in 0..2u32 {
+        let s = if q == 0 { 1.0f32 } else { -1.0f32 }
+        m.rail(v3(s * 0.09, -0.30, 0.0), v3(s * 0.10, -0.82, 0.05), 0.085, 22.0)
+        m.rail(v3(s * 0.10, -0.82, 0.05), v3(s * 0.10, -1.30, -0.02), 0.065, 22.0)
+        m.ball(v3(s * 0.10, -1.32, 0.05), v3(0.055, 0.045, 0.13), 24.0, 8)
+    }
+    m.rail(v3(-0.20, 0.17, 0.0), v3(-0.33, -0.04, 0.12), 0.055, 22.0)
+    m.rail(v3(-0.33, -0.04, 0.12), v3(-0.24, -0.06, 0.33), 0.045, 22.0)
+    m.ball(v3(-0.22, -0.06, 0.38), v3(0.04, 0.03, 0.055), 21.0, 8)
+    // Drawn raised. The shader swings it about the shoulder.
+    m.rail(v3(0.20, 0.17, 0.0), v3(0.30, 0.42, 0.03), 0.055, 25.0)
+    m.rail(v3(0.30, 0.42, 0.03), v3(0.29, 0.68, 0.06), 0.045, 25.0)
+    m.ball(v3(0.29, 0.75, 0.07), v3(0.04, 0.06, 0.03), 26.0, 8)
+    m
+}
+@export("g_person_mesh")
+pub fn g_person_mesh(mut v: [f32], mut ix: [u32]) -> u32 {
+    let m = person()
+    for i in 0..std.num.min(m.v.len(), v.len()) { v[i] = m.v[i] }
+    for i in 0..std.num.min(m.i.len(), ix.len()) { ix[i] = m.i[i] }
+    m.i.len().to_u32()
+}
+
 /// Writes the boat's vertices then indices, and returns the index count.
 @export("g_boat_mesh")
 pub fn g_boat_mesh(mut v: [f32], mut ix: [u32]) -> u32 {
