@@ -78,11 +78,11 @@ let R; const kill = [];
 function targets(w, h) {
   if (R && R.w === w && R.h === h) return; kill.splice(0).forEach((f) => f());
   const own = (t) => { kill.push(() => gl.deleteTexture(t)); return t; }, ownF = (f) => { kill.push(() => gl.deleteFramebuffer(f)); return f; };
-  const c = own(tex(T2, gl.RGBA16F, w, h, 0)), z = own(tex(T2, gl.DEPTH_COMPONENT24, w, h, 0, NEAR)), c2 = own(tex(T2, gl.RGBA16F, w, h, 0)), z2 = own(tex(T2, gl.DEPTH_COMPONENT24, w, h, 0, NEAR)), l = own(tex(T2, gl.RGBA8, w, h, 0)), down = [], up = [];
+  const c = own(tex(T2, gl.RGBA16F, w, h, 0)), z = own(tex(T2, gl.DEPTH_COMPONENT24, w, h, 0, NEAR)), c2 = own(tex(T2, gl.RGBA16F, w, h, 0)), z2 = own(tex(T2, gl.DEPTH_COMPONENT24, w, h, 0, NEAR)), l = own(tex(T2, gl.RGBA8, w, h, 0)), s = own(tex(T2, gl.RGBA8, w, h, 0)), down = [], up = [];
   for (let i = 0, a = w, b = h; i < 6; i++) { a = Math.max(2, a >> 1); b = Math.max(2, b >> 1); const t = own(tex(T2, gl.R11F_G11F_B10F, a, b, 0)); down.push({ t, f: ownF(fbo([t])), w: a, h: b }); if (i < 5) { const q = own(tex(T2, gl.R11F_G11F_B10F, a, b, 0)); up.push({ t: q, f: ownF(fbo([q])), w: a, h: b }); } }
   const fw = Math.max(2, w >> 1), fh = Math.max(2, h >> 1), fog = own(tex(T2, gl.RGBA16F, fw, fh, 0));
   const mir = own(tex(T2, gl.RGBA16F, fw, fh, 0)), mz = own(tex(T2, gl.DEPTH_COMPONENT24, fw, fh, 0, NEAR));
-  R = { mir, mirF: ownF(fbo([mir], mz)), fw, fh, fog, fogF: ownF(fbo([fog])), w, h, c, z, c2, z2, l, f: ownF(fbo([c], z)), f2: ownF(fbo([c2], z2)), lf: ownF(fbo([l])), down, up }; canvas.width = w; canvas.height = h;
+  R = { mir, mirF: ownF(fbo([mir], mz)), fw, fh, fog, fogF: ownF(fbo([fog])), w, h, c, z, c2, z2, l, f: ownF(fbo([c], z)), f2: ownF(fbo([c2], z2)), lf: ownF(fbo([l])), down, up, s, sf: ownF(fbo([s])) };
 }
 
 // ---- Drawing
@@ -101,8 +101,8 @@ function waterPlane() { // The flat sheet that best fits the water around the hu
   const nx = -(sa * fx + sc * fz) / l, nz = -(sa * fz - sc * fx) / l, n = 1 / Math.hypot(nx, 1, nz); return [nx * n, n, nz * n, (nx * X + mid + nz * Z) * n];
 }
 const mixSky = (u) => gl.uniform1f(u.uSkyMix, skyMix);
-function render(w, h, out = null) {
-  targets(w, h); gl.disable(gl.BLEND); gl.disable(gl.DEPTH_TEST); gl.depthMask(false);
+function render(w, h, W = w, H = h) {
+  targets(w, h); if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H; } gl.disable(gl.BLEND); gl.disable(gl.DEPTH_TEST); gl.depthMask(false);
   gl.bindBuffer(gl.UNIFORM_BUFFER, ubo); gl.bufferSubData(gl.UNIFORM_BUFFER, 0, f32(frame, FN));
   // Upload the waves and work out foam.
   bind(11, TA, uRaw); for (let i = 0; i < 3; i++) gl.texSubImage3D(TA, 0, 0, 0, i, 256, 2048, 1, gl.RED, gl.FLOAT, f32(sea + (e.g_sea_out(i) >>> 0) * 4, 256 * 2048));
@@ -136,7 +136,7 @@ function render(w, h, out = null) {
   let src = R.c;
   R.down.forEach((d, i) => { bind(14, T2, src); gl.uniform1f(use(9).uFirst, i ? 0 : 1); fill(d.f, d.w, d.h); src = d.t; });
   for (let i = 4; i >= 0; i--) { bind(14, T2, R.down[i].t); bind(15, T2, src); use(10); fill(R.up[i].f, R.up[i].w, R.up[i].h); src = R.up[i].t; }
-  bind(14, T2, R.c); bind(15, T2, src); use(11); fill(R.lf, w, h); bind(14, T2, R.l); bind(15, T2, null); use(12); fill(out, w, h); reset = 1;
+  bind(14, T2, R.c); bind(15, T2, src); use(11); fill(R.lf, w, h); bind(14, T2, R.l); bind(15, T2, null); use(12); if (w === W && h === H) fill(null, w, h); else { fill(R.sf, w, h); bind(14, T2, R.s); use(15); fill(null, W, H); } reset = 1;
 }
 
 // ---- Weather, layers, camera
@@ -214,21 +214,34 @@ function tick(dt, w, h) {
   clock += dt; const F = f32(inp, 2); F[0] = keys.has('ArrowUp') - 0.6 * keys.has('ArrowDown') || joy[1]; F[1] = keys.has('ArrowRight') - keys.has('ArrowLeft') || joy[0];
   for (let i = 0; i < 8; i++) show[i] += (on[i] - show[i]) * Math.min(1, dt * 5); for (let i = 0; i < 3; i++) e.g_sea_show(sea, seaN, i, show[i]);
   e.g_sea_step(sea, seaN, dt); e.g_boat_step(boat, boatN, sea, seaN, inp, 2, dt); const b = f32(boat, 32); e.g_wake_step(sea, seaN, b[0], b[2], dt);
-  const d = Math.min(devicePixelRatio || 1, 2) * scale; w ||= Math.max(2, Math.round(canvas.clientWidth * d)); h ||= Math.max(2, Math.round(canvas.clientHeight * d));
+  let W = w, H = h; if (!w) { // draw at one size, show at the screen's own
+    [W, H] = screenSize(canvas.clientWidth, canvas.clientHeight);
+    const d = Math.min(1, (fixed ? fixed * Math.min(dpr(), 2) : dpr() === 1 && !phone ? 0.75 : pace.now) / dpr()); w = Math.max(2, Math.round(W * d)); h = Math.max(2, Math.round(H * d)); }
   f32(cam, camN).set([view.yaw, view.pitch, view.dist, view.mode, w, h, clock, v.sun, sunAz, v.cloud, dt, ...show, mist += (v.mist - mist) * Math.min(1, dt * 2), waves]);
-  e.g_frame(boat, boatN, sea, seaN, cam, camN, lens, 16, frame, FN); speed = f32(frame, FN)[63]; node?.port.postMessage([v.wind, b[13], speed, b[17], Math.min(1, b[16] * 2.2), waves, mute || document.hidden ? 0 : 1, 0]); render(w, h);
+  e.g_frame(boat, boatN, sea, seaN, cam, camN, lens, 16, frame, FN); speed = f32(frame, FN)[63]; node?.port.postMessage([v.wind, b[13], speed, b[17], Math.min(1, b[16] * 2.2), waves, mute || document.hidden ? 0 : 1, 0]); render(w, h, W, H);
 }
-// Resolution follows the graphics chip, but only while lowering it really helps.
-let scale = +Q.get('scale') || 0.75, slow = 0, seen = 0;
-let sum = 0, best = 0;
-function pace(ms) { // Compare whole seconds. A cut that did not help is undone and not tried again.
-  sum += ms; if (++seen < 70) return; const avg = sum / seen; sum = seen = 0;
-  if (best) { if (avg > best * 0.88) { scale /= 0.8; slow = 9; } best = 0; } else if (avg > 21 && slow < 3 && !Q.has('scale')) { best = avg; scale *= 0.8; slow++; }
+// Picks how many pixels to draw. A step down must buy speed or it is undone, and a phone that keeps
+// up is given a sharper picture. Nothing here goes below the last level, so it never turns to mush.
+function pacer(levels, at, slow) {
+  let sum = 0, n = 0, calm = 0, skip = 1, trial = null, stuck = false, topped = false;
+  const go = (to, avg) => { trial = { from: at, avg }; at = to; skip = 1; calm = 0; };
+  return { get now() { return levels[at]; }, feed(ms) {
+    sum += ms; if (++n < 60) return; const avg = sum / n; sum = n = 0; if (skip) return void skip--;
+    if (trial) { const up = at < trial.from; if (up ? avg > Math.max(18.5, trial.avg * 1.12) : avg > trial.avg * 0.92) { at = trial.from; skip = 1; up ? (topped = true) : (stuck = true); } trial = null; return; }
+    if (avg > slow && at < levels.length - 1 && !stuck) { topped = true; go(at + 1, avg); } else if (avg < 17.6 && at > 0 && !topped && ++calm > 2) go(at - 1, avg);
+  } };
 }
+// The screen's true pixel size. Anything else gets stretched by the browser, and looks soft.
+let trueSize = null; try { new ResizeObserver(([r]) => { const b = r.devicePixelContentBoxSize?.[0]; trueSize = b ? [b.inlineSize, b.blockSize] : null; }).observe(canvas, { box: 'device-pixel-content-box' }); } catch { /* Safari: worked out from the page size below */ }
+const phone = matchMedia('(pointer: coarse)').matches;
+// Only believed when it agrees with the page size, give or take rounding.
+const screenSize = (cw, ch) => { const r = devicePixelRatio || 1, k = dpr() / r, ok = trueSize && Math.abs(trueSize[0] - cw * r) < 2 && Math.abs(trueSize[1] - ch * r) < 2; return (ok ? trueSize : [cw * r, ch * r]).map((x) => Math.max(2, Math.round(x * k))); };
+const dpr = () => Math.min(devicePixelRatio || 1, 4);
+let fixed = +Q.get('scale') || 0; const pace = phone ? pacer([3, 2.5, 2, 1.7, 1.5].filter((d, i) => i > 1 || d <= dpr()), Math.max(0, [3, 2.5].filter((d) => d <= dpr()).length), 34.5) : pacer([1.5, 1.2, 1], 0, 21);
 let then = 0, note = 0; const measure = () => { const at = (e.g_sea_out(0) >>> 0), h = f32(sea + at * 4, 65536), g = f32(sea + (e.g_sea_out(1) >>> 0) * 4, 65536); let s = 0; for (let i = 0; i < 65536; i += 13) s += h[i] * h[i] + g[i] * g[i]; waves = 4 * Math.sqrt(s / 5042); };
-const loop = (now) => { requestAnimationFrame(loop); const dt = Math.min(0.05, (now - (then || now)) / 1000); then = now; if (dt <= 0) return; tick(dt); if (!document.hidden) pace(dt * 1000); if (now - note > 400) { note = now; measure(); labels(); } };
+const loop = (now) => { requestAnimationFrame(loop); const dt = Math.min(0.05, (now - (then || now)) / 1000); then = now; if (dt <= 0) return; tick(dt); if (!document.hidden && !fixed) pace.feed(dt * 1000); if (now - note > 400) { note = now; measure(); labels(); } };
 weather(); measure(); labels();
 document.addEventListener('visibilitychange', () => document.hidden && node?.port.postMessage([0, 0, 0, 0, 1, 0, 0, 0]));
-window.app = { e, sound: () => ({ audio, node }), cover: () => { const px = new Uint8Array(R.w * R.h * 4); gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.readPixels(0, 0, R.w, R.h, gl.RGBA, gl.UNSIGNED_BYTE, px); return px; }, gl, tick, view, keys, on, v, weather, labels, measure, splash, render, boat: () => f32(boat, 32), sea: () => f32(sea, seaN), setScale: (s) => (scale = s), sky: (n = 144) => { for (let i = 0; i < 24; i++) e.g_sea_step(sea, seaN, 1 / 60); tick(1 / 60); skyAt = 0; skyStep(n); }, F: () => f32(frame, FN), gpu: () => gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4)) };
+window.app = { e, sound: () => ({ audio, node }), cover: () => { const px = new Uint8Array(canvas.width * canvas.height * 4); gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.readPixels(0, 0, canvas.width, canvas.height, gl.RGBA, gl.UNSIGNED_BYTE, px); return px; }, gl, tick, view, keys, on, v, weather, labels, measure, splash, render, boat: () => f32(boat, 32), sea: () => f32(sea, seaN), setScale: (s) => (fixed = s), drawn: () => [R.w, R.h, canvas.width, canvas.height], sky: (n = 144) => { for (let i = 0; i < 24; i++) e.g_sea_step(sea, seaN, 1 / 60); tick(1 / 60); skyAt = 0; skyStep(n); }, F: () => f32(frame, FN), gpu: () => gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4)) };
 tick(1 / 60, 64, 64); skyStep(COLS * ROWS * 3); tick(1 / 60);
 $('load').classList.add('gone'); if (!Q.has('manual')) { requestAnimationFrame(loop); setTimeout(() => $('help').classList.add('gone'), 14000); }

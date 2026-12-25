@@ -463,6 +463,23 @@ void main(){vec3 c=textureLod(uA,vU,0.).rgb;c=mix(c,textureLod(uB,vU,0.).rgb/5.2
   c*=F[9].w;vec2 q=vU-.5;c*=1.-dot(q,q)*.45;c=film(c*1.35);c=mix(vec3(lum(c)),c,1.08);
   c=mix(c*12.92,1.055*pow(max(c,1e-5),vec3(1./2.4))-.055,step(.0031308,c));o=vec4(c,lum(c));}
 "#
+const FS_ENLARGE: str = r#"
+uniform sampler2D uA;in vec2 vU;out vec4 o;
+// Enlarges the finished picture to the screen's real pixels. It works out which way each edge runs
+// and blends along it, not across it, so lines stay thin where plain stretching would smear them.
+vec3 px(ivec2 p){return texelFetch(uA,clamp(p,ivec2(0),textureSize(uA,0)-1),0).rgb;}
+float cubic(float x){return x<1.?(1.35*x-2.35)*x*x+1.:x<2.?-.65*(((x-5.)*x+8.)*x-4.):0.;}
+void main(){
+  vec2 p=vU*vec2(textureSize(uA,0))-.5,b=floor(p),f=p-b;ivec2 q=ivec2(b);vec3 c[16];float l[16];
+  for(int i=0;i<16;i++){c[i]=px(q+ivec2(i&3,i>>2)-1);l[i]=dot(c[i],vec3(.3,.59,.11));}
+  vec2 t=vec2(0);float e=0.;
+  for(int i=0;i<4;i++){int k=5+(i&1)+(i>>1)*4;vec2 g=vec2(l[k+1]-l[k-1],l[k+4]-l[k-4]);float w=((i&1)==1?f.x:1.-f.x)*((i>>1)==1?f.y:1.-f.y);t+=w*vec2(g.x*g.x-g.y*g.y,2.*g.x*g.y);e+=w*dot(g,g);}
+  float m=length(t),k=m/(e+1e-5)*smoothstep(.0004,.012,e);vec2 n=vec2(1,0);if(m>1e-7){float a=.5*atan(t.y,t.x);n=vec2(cos(a),sin(a));}
+  vec3 s=vec3(0),lo=min(min(c[5],c[6]),min(c[9],c[10])),hi=max(max(c[5],c[6]),max(c[9],c[10]));float sum=0.;
+  for(int i=0;i<16;i++){vec2 d=vec2(i&3,i>>2)-1.-f;float w=cubic(length(vec2(dot(d,n),dot(d,vec2(-n.y,n.x))*mix(1.,.55,k))));s+=c[i]*w;sum+=w;}
+  vec3 room=(hi-lo)*.12;s=clamp(s/sum,lo-room,hi+room);o=vec4(s+(h21(gl_FragCoord.xy+fract(TIME)*61.)-.5)/255.,1.);
+}
+"#
 const FS_FXAA: str = r#"
 uniform sampler2D uA;in vec2 vU;out vec4 o;
 void main(){vec2 e=RES.zw;vec4 M=textureLod(uA,vU,0.);float a=textureLod(uA,vU+vec2(-.5,-.5)*e,0.).a,b=textureLod(uA,vU+vec2(.5,-.5)*e,0.).a,c=textureLod(uA,vU+vec2(-.5,.5)*e,0.).a,d=textureLod(uA,vU+vec2(.5,.5)*e,0.).a;
@@ -481,7 +498,7 @@ fn say(mut out: [u8], mut n: u64, s: str) {
 @export("g_shader")
 pub fn g_shader(id: u32, half: u32, mut out: [u8]) -> u32 {
     let n = 0u64
-    if id > 14u32 { return 0 }
+    if id > 15u32 { return 0 }
     say(mut out, mut n, COMMON)
     if half == 0 { say(mut out, mut n, "#define VERT\n") }
     let lit = id == 5 || id == 7 || id == 8 || id == 13
@@ -494,7 +511,7 @@ pub fn g_shader(id: u32, half: u32, mut out: [u8]) -> u32 {
     } else {
         say(mut out, mut n, match id {
             0 => FS_TILE, 1 => FS_WAKEFOAM, 2 => FS_SKY, 3 => FS_NONE, 4 => FS_BACK, 5 => FS_SEA, 6 => FS_NONE, 7 => FS_BOAT, 8 => FS_DROP,
-            9 => FS_DOWN, 10 => FS_UP, 11 => FS_TONE, 13 => FS_FOG, 14 => FS_FOGMIX, _ => FS_FXAA })
+            9 => FS_DOWN, 10 => FS_UP, 11 => FS_TONE, 13 => FS_FOG, 14 => FS_FOGMIX, 15 => FS_ENLARGE, _ => FS_FXAA })
     }
     n.to_u32()
 }
