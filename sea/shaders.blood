@@ -49,11 +49,18 @@ float shape(vec3 p,float h,bool fine){
   return max(d,0.);}
 "#
 const SHADELIB: str = r#"
-uniform sampler2DShadow uShadow;uniform sampler2D uShadowZ;
+uniform sampler2D uShadowZ;
 #ifdef VERT
 #define PIX vec2(0)
+// Direct3D has no shadow comparison in vertex shaders: using one there loses the context, and after a few Chrome turns 3D off.
+// So compare four plain depths and blend them by hand, which is what the comparison does.
+float lit(vec3 s){vec2 n=vec2(textureSize(uShadowZ,0)),p=s.xy*n-.5,f=fract(p);ivec2 i=ivec2(floor(p)),m=ivec2(n)-1;
+#define AT(X,Y) step(s.z,texelFetch(uShadowZ,clamp(i+ivec2(X,Y),ivec2(0),m),0).r)
+  return mix(mix(AT(0,0),AT(1,0),f.x),mix(AT(0,1),AT(1,1),f.x),f.y);}
 #else
 #define PIX gl_FragCoord.xy
+uniform sampler2DShadow uShadow;
+float lit(vec3 s){return textureLod(uShadow,s,0.);}
 #endif
 float ign(vec2 p){return fract(52.9829189*fract(dot(p,vec2(.06711056,.00583715))));}
 // Sunlight left after the clouds between this point and the sun.
@@ -64,13 +71,13 @@ float boatShade(vec3 w,float bias,bool soft){
   vec4 q=mat4(F[19],F[20],F[21],F[22])*vec4(w,1);vec3 s=q.xyz*.5+.5;
   vec3 e=min(s,1.-s);if(e.x<=0.||e.y<=0.||e.z<=0.)return 1.;
   float edge=smoothstep(0.,.06,min(e.x,min(e.y,e.z)));
-  if(!soft)return mix(1.,textureLod(uShadow,vec3(s.xy,s.z-bias),0.),edge);
+  if(!soft)return mix(1.,lit(vec3(s.xy,s.z-bias)),edge);
   float a=ign(PIX)*6.2832;mat2 R=mat2(cos(a),sin(a),-sin(a),cos(a));
   // The farther the thing casting it, the softer the shadow, because the sun is a disc.
   float zb=0.,n=0.;for(int i=0;i<10;i++){float r=sqrt((float(i)+.5)/10.),t=float(i)*2.39996;vec2 o=R*vec2(cos(t),sin(t))*r*.035;float z=textureLod(uShadowZ,s.xy+o,0.).r;if(z<s.z-bias){zb+=z;n++;}}
   if(n<.5)return 1.;
   float gap=(s.z-zb/n)*90.,w2=clamp(gap*.022/26.,.0007,.03);
-  float l=0.;for(int i=0;i<16;i++){float r=sqrt((float(i)+.5)/16.),t=float(i)*2.39996;l+=textureLod(uShadow,vec3(s.xy+R*vec2(cos(t),sin(t))*r*w2,s.z-bias-w2*.05),0.);}
+  float l=0.;for(int i=0;i<16;i++){float r=sqrt((float(i)+.5)/16.),t=float(i)*2.39996;l+=lit(vec3(s.xy+R*vec2(cos(t),sin(t))*r*w2,s.z-bias-w2*.05));}
   return mix(1.,l/16.,edge*exp(-gap*.012));}
 "#
 
