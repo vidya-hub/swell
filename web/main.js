@@ -9,8 +9,16 @@ const code = await reply.arrayBuffer(), e = (await WebAssembly.instantiate(code,
 const raw = (n) => { const p = e.blood_alloc(n, 16) >>> 0; if (!p) stop('Not enough memory for the sea.'); return p; };
 const f32 = (p, n) => new Float32Array(e.memory.buffer, p, n), u8 = (p, n) => new Uint8Array(e.memory.buffer, p, n);
 
-const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, depth: false, powerPreference: 'high-performance', preserveDrawingBuffer: Q.has('keep') });
-if (!gl) stop('This page needs WebGL2, which this browser does not provide.');
+// Browsers refuse 3D for many reasons: ask twice, then say why and what to do.
+async function graphics(keep) {
+  const o = { antialias: false, alpha: false, depth: false, preserveDrawingBuffer: keep }; let why = '';
+  canvas.addEventListener('webglcontextcreationerror', (ev) => { why = ev.statusMessage || why; });
+  let g = canvas.getContext('webgl2', { ...o, powerPreference: 'high-performance' });
+  if (!g) { await new Promise((r) => setTimeout(r, 600)); g = canvas.getContext('webgl2', o); }
+  if (!g) stop('This browser could not start 3D graphics.\n\n' + (/Android|iPhone|iPad|Mobile/.test(navigator.userAgent) ? 'Close other tabs and apps, reload, and check that the browser is up to date.' : 'In Chrome or Edge, open Settings, then System. Turn on graphics acceleration and relaunch the browser. If it is already on, quit the browser fully and open it again. If that does not help, update the graphics driver.') + (why ? '\n\nThe browser said: ' + why.slice(0, 700) : ''));
+  return g;
+}
+const gl = await graphics(Q.has('keep'));
 if (!gl.getExtension('EXT_color_buffer_float')) stop('This graphics chip cannot render high dynamic range colour.');
 const aniso = gl.getExtension('EXT_texture_filter_anisotropic');
 canvas.addEventListener('webglcontextlost', (ev) => { ev.preventDefault(); $('load').classList.remove('gone'); $('status').textContent = 'The graphics context was lost. Reload to continue.'; });
