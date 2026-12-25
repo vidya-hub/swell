@@ -23,6 +23,13 @@ pub const W_SWPER: u64 = 5      // swell period, s
 pub const W_CHOP: u64 = 6
 pub const W_FILL: u64 = 7       // rows of the spectrum refreshed so far
 pub const W_DT: u64 = 8
+/// Seconds between rebuilds of a tile, or 0 to rebuild all three every step. The sea is smooth
+/// in time, so in between it is blended from the last shape to the next, which costs far less.
+pub const W_EVERY: u64 = 11
+pub const W_MIX: u64 = 20       // per tile: how far from the last shape to the next
+pub const W_SPAN: u64 = 24      // per tile: seconds between those two shapes
+const W_AGE: u64 = 28
+const W_TURN: u64 = 32          // per tile: rebuilds so far
 /// How much of each tile is showing, so the boat rides what you see.
 pub const W_SHOW: u64 = 16
 pub const TW: u64 = 64
@@ -152,7 +159,11 @@ pub fn g_sea_init(mut m: [f32]) {
     // Slightly over the exact 1.0. First-order waves miss the extra sharpness real crests have.
     m[W_CHOP] = 1.2
     m[W_DT] = 0.016
-    for c in 0..TILES { m[W_SHOW + c] = 1.0 }
+    for c in 0..TILES {
+        m[W_SHOW + c] = 1.0
+        m[W_MIX + c] = 1.0
+        m[W_SPAN + c] = 0.016
+    }
     twiddles(mut m, TW)
     for c in 0..TILES {
         let dk = TAU / tile_len(c)
@@ -256,8 +267,46 @@ pub fn g_sea_step(mut m: [f32], dt: f32) {
         m[W_FILL] = (at + 32).to_f32()
     }
     m[W_DT] = maxf(dt, 0.0001)
-    for c in 0..TILES { evolve(mut m, c, dt) }
+    for c in 0..TILES {
+        if m[W_EVERY] <= 0.0 {
+            evolve(mut m, c, dt)
+            m[W_MIX + c] = 1.0
+            m[W_SPAN + c] = m[W_DT]
+            m[W_TURN + c] = m[W_TURN + c] + 1.0
+            continue
+        }
+        m[W_AGE + c] = m[W_AGE + c] + dt
+        let over = m[W_AGE + c] - m[W_SPAN + c]
+        if over >= 0.0 {
+            // The next shape is due. Its time is fixed now, so the blend meets it exactly.
+            let span = maxf(m[W_EVERY], over)
+            evolve(mut m, c, span)
+            m[W_SPAN + c] = span
+            m[W_AGE + c] = over
+            m[W_TURN + c] = m[W_TURN + c] + 1.0
+        }
+        m[W_MIX + c] = clampf(m[W_AGE + c] / m[W_SPAN + c], 0.0, 1.0)
+    }
 }
+
+/// Sets the seconds between rebuilds. The tiles take turns, so the work is spread out.
+@export("g_sea_pace")
+pub fn g_sea_pace(mut m: [f32], every: f32) {
+    if m[W_EVERY] <= 0.0 {
+        for c in 0..TILES {
+            m[W_SPAN + c] = every * c.to_f32() / 3.0
+            m[W_AGE + c] = 0.0
+            // Until its first turn a tile stays as it is now.
+            for i in 0..(3 * NN) { m[plane(c, P_OLD) + i] = m[plane(c, P_OUT) + i] }
+            m[W_SPAN + c] = maxf(m[W_SPAN + c], 0.0001)
+        }
+    }
+    m[W_EVERY] = every
+}
+@export("g_sea_mix")
+pub fn g_sea_mix(m: [f32], tile: u32) -> f32 { m[W_MIX + tile.to_u64()] }
+@export("g_sea_turn")
+pub fn g_sea_turn(m: [f32], tile: u32) -> f32 { m[W_TURN + tile.to_u64()] }
 
 /// One tile, one point of undisturbed water: where it is now, and how fast it moves.
 @derive(Copy)
@@ -271,7 +320,7 @@ fn tap(m: [f32], at: u64, fx: f32, fz: f32, i0: u64, j0: u64, i1: u64, j1: u64) 
 /// Displacement (and optionally velocity) of the water that rests at x, z.
 pub fn drift(m: [f32], x: f32, z: f32, moving: bool) -> Bob {
     let p = v3(0.0, 0.0, 0.0)
-    let o = v3(0.0, 0.0, 0.0)
+    let v = v3(0.0, 0.0, 0.0)
     for c in 0..2u64 {
         let l = tile_len(c)
         let u = x / l
@@ -287,13 +336,16 @@ pub fn drift(m: [f32], x: f32, z: f32, moving: bool) -> Bob {
         let i1 = (ix + 1) % N
         let j1 = (iz + 1) % N
         let at = plane(c, P_OUT)
-        p = p.mad(v3(tap(m, at + NN, fx, fz, i0, j0, i1, j1), tap(m, at, fx, fz, i0, j0, i1, j1), tap(m, at + 2 * NN, fx, fz, i0, j0, i1, j1)), m[W_SHOW + c])
-        if moving {
+        let q = v3(tap(m, at + NN, fx, fz, i0, j0, i1, j1), tap(m, at, fx, fz, i0, j0, i1, j1), tap(m, at + 2 * NN, fx, fz, i0, j0, i1, j1))
+        let a = m[W_MIX + c]
+        if moving || a < 1.0 {
             let ol = plane(c, P_OLD)
-            o = o.mad(v3(tap(m, ol + NN, fx, fz, i0, j0, i1, j1), tap(m, ol, fx, fz, i0, j0, i1, j1), tap(m, ol + 2 * NN, fx, fz, i0, j0, i1, j1)), m[W_SHOW + c])
+            let o = v3(tap(m, ol + NN, fx, fz, i0, j0, i1, j1), tap(m, ol, fx, fz, i0, j0, i1, j1), tap(m, ol + 2 * NN, fx, fz, i0, j0, i1, j1))
+            v = v.mad(q.sub(o), m[W_SHOW + c] / m[W_SPAN + c])
+            q = o.mix(q, a)
         }
+        p = p.mad(q, m[W_SHOW + c])
     }
-    let v = if moving { p.sub(o).mul(1.0 / m[W_DT]) } else { o }
     Bob { p: p, v: v }
 }
 /// How squeezed the surface is: 1 at rest, below 0 where a crest folds over itself.

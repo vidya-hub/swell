@@ -83,9 +83,9 @@ float boatShade(vec3 w,float bias,bool soft){
 
 // ---- Tiles: turn raw simulation output into textures, and let foam build up and fade.
 const FS_TILE: str = r#"
-uniform sampler2DArray uRaw,uOldM;uniform int uTile;uniform float uReset;
+uniform sampler2DArray uRaw,uOldM;uniform int uTile;uniform float uReset,uMix;uniform ivec2 uLast;
 layout(location=0) out vec4 oD;layout(location=1) out vec4 oS;layout(location=2) out vec4 oM;
-float raw(int k){ivec2 q=ivec2(gl_FragCoord.xy);return texelFetch(uRaw,ivec3(q.x,q.y+256*k,uTile),0).r;}
+float raw(int k){ivec2 q=ivec2(gl_FragCoord.xy);q.y+=256*k;return mix(texelFetch(uRaw,ivec3(q,uLast.x),0).r,texelFetch(uRaw,ivec3(q,uLast.y),0).r,uMix);}
 void main(){
   float w=F[17][uTile],k=CHOP*w;
   vec2 s=vec2(raw(3),raw(4))*w;float xx=raw(6)*k,zz=raw(7)*k,xz=raw(5)*k;
